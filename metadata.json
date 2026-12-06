@@ -1,0 +1,6 @@
+{
+  "name": "Skyline Architect — 3D 都市開発シミュレーション",
+  "description": "24x24グリッドの箱庭で道路・区画・インフラ・交通網を構築して街を発展させる3D都市開発シミュレーションゲーム",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
