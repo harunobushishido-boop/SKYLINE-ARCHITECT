@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CITY_MILESTONES,
+  LOAN_UNIT_AMOUNT,
   WATER_LEVEL,
   applyToolOnTiles,
   calculateRCIDemand,
@@ -10,7 +12,12 @@ import {
   createTitleShowcaseState,
   getTileInspectorInfo,
   isTileUnlocked,
+  repayCityLoan,
+  setCityTaxRate,
   stepSimulationDay,
+  takeCityLoan,
+  toggleCityOrdinance,
+  upgradeFacilityAt,
 } from './engine';
 import { GRID_SIZE, INITIAL_FUNDS } from './types';
 
@@ -211,3 +218,124 @@ test('showcase town exhibits real central avenue congestion for queued traffic v
   assert.ok(showcase.activeCarRoutes.length >= 6);
   assert.ok(showcase.metrics.congestedRoads > 0, 'expected central avenue congestion in showcase town');
 });
+
+test('solar plant, recycling center, school, hospital, and bus depot apply citywide benefits', () => {
+  const city = createInitialCityState();
+  applyToolOnTiles(city, 'road', computeLinePath({ x: 12, z: 18 }, { x: 22, z: 18 }), 0, true);
+  applyToolOnTiles(city, 'solar_plant', [{ x: 12, z: 17 }]);
+  applyToolOnTiles(city, 'water_tower', [{ x: 13, z: 17 }]);
+  assert.equal(city.metrics.powerProduced, 95);
+
+  applyToolOnTiles(city, 'zone_industrial', [{ x: 21, z: 17 }, { x: 22, z: 17 }]);
+  for (let i = 0; i < 4; i++) stepSimulationDay(city);
+  const pollBefore = city.grid[17][20].pollution;
+  assert.ok(pollBefore > 0);
+
+  applyToolOnTiles(city, 'recycling_center', [{ x: 19, z: 17 }]);
+  const pollAfter = city.grid[17][20].pollution;
+  assert.ok(pollAfter < pollBefore, `expected recycling center to reduce pollution (${pollAfter} < ${pollBefore})`);
+
+  applyToolOnTiles(city, 'zone_residential', [{ x: 15, z: 17 }, { x: 16, z: 17 }]);
+  for (let i = 0; i < 4; i++) stepSimulationDay(city);
+  const happyBefore = city.grid[17][15].happiness;
+
+  applyToolOnTiles(city, 'hospital', [{ x: 14, z: 17 }]);
+  applyToolOnTiles(city, 'school', [{ x: 14, z: 19 }]);
+  assert.ok(city.grid[17][15].happiness > happyBefore, 'hospital and school should raise citizen happiness');
+
+  applyToolOnTiles(city, 'bus_depot', [{ x: 18, z: 19 }]);
+  stepSimulationDay(city);
+  assert.ok(city.activeCarRoutes.some((r) => r.colorIndex === 6), 'bus depot should spawn municipal bus routes');
+});
+
+test('tax rates, ordinances, loans, and population milestones update city budget and grants', () => {
+  const city = createInitialCityState();
+  applyToolOnTiles(city, 'road', computeLinePath({ x: 13, z: 18 }, { x: 22, z: 18 }), 0, true);
+  applyToolOnTiles(city, 'solar_plant', [{ x: 13, z: 17 }]);
+  applyToolOnTiles(city, 'water_tower', [{ x: 14, z: 17 }]);
+  applyToolOnTiles(city, 'fountain_plaza', [{ x: 17, z: 17 }]);
+  applyToolOnTiles(city, 'zone_residential', [
+    { x: 15, z: 17 },
+    { x: 16, z: 17 },
+    { x: 18, z: 17 },
+    { x: 19, z: 17 },
+  ]);
+
+  let milestoneSaw = false;
+  for (let i = 0; i < 18; i++) {
+    const res = stepSimulationDay(city);
+    if (res.milestoneReached) {
+      milestoneSaw = true;
+    }
+  }
+  assert.ok(city.metrics.population >= CITY_MILESTONES[0].threshold);
+  assert.ok(milestoneSaw || city.achievedMilestones.includes(CITY_MILESTONES[0].threshold));
+
+  const taxAt9 = city.metrics.dailyTaxIncome;
+  setCityTaxRate(city, 'residential', 15);
+  assert.ok(city.metrics.dailyTaxIncome > taxAt9);
+
+  const upkeepBeforeOrd = city.metrics.dailyUpkeep;
+  toggleCityOrdinance(city, 'ecoConservation');
+  assert.equal(city.ordinances.ecoConservation, true);
+  assert.ok(city.metrics.dailyUpkeep > upkeepBeforeOrd);
+
+  const fundsBeforeLoan = city.funds;
+  const loanRes = takeCityLoan(city);
+  assert.equal(loanRes.ok, true);
+  assert.equal(city.loanBalance, LOAN_UNIT_AMOUNT);
+  assert.equal(city.funds, fundsBeforeLoan + LOAN_UNIT_AMOUNT);
+
+  const repayRes = repayCityLoan(city);
+  assert.equal(repayRes.ok, true);
+  assert.equal(city.loanBalance, 0);
+  assert.equal(city.funds, fundsBeforeLoan);
+});
+
+test('sewage plant, garbage dump, and money-based Lv.1->Lv.2->Lv.3 facility upgrades scale output and capacity', () => {
+  const city = createInitialCityState();
+  applyToolOnTiles(city, 'road', computeLinePath({ x: 13, z: 18 }, { x: 20, z: 18 }), 0, true);
+  applyToolOnTiles(city, 'wind_turbine', [{ x: 13, z: 17 }]);
+  applyToolOnTiles(city, 'sewage_plant', [{ x: 14, z: 17 }]);
+  applyToolOnTiles(city, 'garbage_dump', [{ x: 15, z: 17 }]);
+
+  // Base Lv.1 outputs: wind(45) + garbage_dump(24) = 69 MW; sewage_plant = 75 kL; wasteCapacity = 160
+  assert.equal(city.metrics.powerProduced, 69);
+  assert.equal(city.metrics.waterProduced, 75);
+  assert.equal(city.metrics.wasteCapacity, 160);
+
+  // Upgrade wind turbine Lv.1 -> Lv.2 -> Lv.3 with money
+  const funds0 = city.funds;
+  const upWind2 = upgradeFacilityAt(city, 13, 17);
+  assert.equal(upWind2.upgraded, true);
+  assert.equal(upWind2.newLevel, 2);
+  assert.ok(city.funds < funds0);
+  assert.equal(city.grid[17][13].level, 2);
+  assert.ok(city.metrics.powerProduced > 110);
+
+  const upWind3 = upgradeFacilityAt(city, 13, 17);
+  assert.equal(upWind3.upgraded, true);
+  assert.equal(upWind3.newLevel, 3);
+  assert.equal(city.grid[17][13].level, 3);
+  assert.ok(city.metrics.powerProduced >= 190);
+
+  // Max level block
+  const upWind4 = upgradeFacilityAt(city, 13, 17);
+  assert.equal(upWind4.upgraded, false);
+
+  // Upgrade sewage plant & garbage dump
+  const upSewage = upgradeFacilityAt(city, 14, 17);
+  assert.equal(upSewage.upgraded, true);
+  assert.ok(city.metrics.waterProduced >= 150);
+
+  const upGarbage = upgradeFacilityAt(city, 15, 17);
+  assert.equal(upGarbage.upgraded, true);
+  assert.equal(city.metrics.wasteCapacity, 350);
+
+  const info = getTileInspectorInfo(city, 15, 17);
+  assert.equal(info?.level, 2);
+  assert.equal(info?.maxLevel, 3);
+  assert.ok(info?.upgradeCost !== null && info.upgradeCost > 0);
+});
+
+

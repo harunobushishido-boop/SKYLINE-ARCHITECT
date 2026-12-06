@@ -1,6 +1,7 @@
 import {
   CarRoute,
   CityMetrics,
+  CityOrdinances,
   CityState,
   GRID_SIZE,
   INITIAL_FUNDS,
@@ -11,14 +12,110 @@ import {
   StructureType,
   TILE_SIZE,
   TOOL_SPECS,
+  TaxRates,
   TileInspectorInfo,
   TileState,
   ToolId,
   ZoneType,
 } from './types';
 
+export const DEFAULT_TAX_RATES: TaxRates = {
+  residential: 9,
+  commercial: 9,
+  industrial: 9,
+};
+
+export const DEFAULT_ORDINANCES: CityOrdinances = {
+  freeTransit: false,
+  ecoConservation: false,
+  beautification: false,
+};
+
+export const LOAN_UNIT_AMOUNT = 10000;
+export const LOAN_UNIT_INTEREST = 65;
+
+export const CITY_MILESTONES: Array<{ threshold: number; title: string; reward: number }> = [
+  { threshold: 80, title: '小さな町', reward: 2000 },
+  { threshold: 280, title: '中核都市', reward: 5000 },
+  { threshold: 700, title: '大都市', reward: 12000 },
+  { threshold: 1500, title: 'メガロポリス', reward: 25000 },
+];
+
 export const WATER_LEVEL = -0.35;
 export const ROAD_UTILITY_EMBED_COST = 15;
+
+export const FACILITY_OUTPUT_MULT: Record<1 | 2 | 3, number> = { 1: 1, 2: 2.1, 3: 3.7 };
+export const FACILITY_UPKEEP_MULT: Record<1 | 2 | 3, number> = { 1: 1, 2: 1.45, 3: 2.0 };
+export const FACILITY_EFFECT_MULT: Record<1 | 2 | 3, number> = { 1: 1, 2: 1.45, 3: 1.95 };
+
+const UPGRADEABLE_STRUCTURES = new Set<StructureType>([
+  'wind_turbine',
+  'solar_plant',
+  'coal_plant',
+  'water_tower',
+  'sewage_plant',
+  'garbage_dump',
+  'recycling_center',
+  'park_small',
+  'fountain_plaza',
+  'school',
+  'hospital',
+  'police_station',
+  'fire_station',
+  'bus_depot',
+]);
+
+export function isUpgradeableFacility(structure: StructureType): boolean {
+  return UPGRADEABLE_STRUCTURES.has(structure);
+}
+
+export function getFacilityUpgradeInfo(
+  structure: StructureType,
+  currentLevel: 0 | 1 | 2 | 3,
+): { cost: number; benefit: string } | null {
+  if (!isUpgradeableFacility(structure) || currentLevel < 1 || currentLevel >= 3) return null;
+  const spec = TOOL_SPECS[structure as ToolId];
+  if (!spec) return null;
+  const curLvl = (currentLevel === 2 ? 2 : 1) as 1 | 2;
+  const nextLevel = (curLvl + 1) as 2 | 3;
+  const cost = Math.round((spec.cost * (nextLevel === 2 ? 1.15 : 1.95)) / 10) * 10;
+
+  let benefit = '';
+  if (spec.powerOutput > 0) {
+    const curPow = Math.round(spec.powerOutput * FACILITY_OUTPUT_MULT[curLvl]);
+    const nxtPow = Math.round(spec.powerOutput * FACILITY_OUTPUT_MULT[nextLevel]);
+    if (structure === 'garbage_dump') {
+      const curCap = curLvl === 1 ? 160 : 350;
+      const nxtCap = nextLevel === 2 ? 350 : 640;
+      benefit = `処理 ${curCap}→${nxtCap}t · 余熱発電 ${curPow}→${nxtPow} MW`;
+    } else if (structure === 'coal_plant' && nextLevel === 3) {
+      benefit = `発電 ${curPow}→${nxtPow} MW · 脱硫装置で汚染軽減`;
+    } else {
+      benefit = `発電出力 ${curPow} → ${nxtPow} MW`;
+    }
+  } else if (spec.waterOutput > 0) {
+    const curWat = Math.round(spec.waterOutput * FACILITY_OUTPUT_MULT[curLvl]);
+    const nxtWat = Math.round(spec.waterOutput * FACILITY_OUTPUT_MULT[nextLevel]);
+    benefit =
+      structure === 'sewage_plant'
+        ? `再生水 ${curWat}→${nxtWat} kL · 水質浄化範囲拡大`
+        : `給水能力 ${curWat} → ${nxtWat} kL`;
+  } else if (structure === 'recycling_center') {
+    const curCap = curLvl === 1 ? 120 : 260;
+    const nxtCap = nextLevel === 2 ? 260 : 480;
+    benefit = `資源処理 ${curCap}→${nxtCap}t · 環境浄化強化`;
+  } else if (structure === 'bus_depot') {
+    benefit = nextLevel === 2 ? '渋滞緩和 35%→48% · 市バス増便' : '渋滞緩和 48%→60% · 高頻度運行';
+  } else if (structure === 'school') {
+    benefit = nextLevel === 2 ? '成長速度 +40% · 効果範囲拡大' : '成長速度 +60% · 幸福度+13';
+  } else if (structure === 'hospital') {
+    benefit = nextLevel === 2 ? '医療幸福度 +15 · 効果範囲拡大' : '高度医療 +22 · 広域カバー';
+  } else {
+    benefit = `施設性能・効果範囲を Lv.${nextLevel} へ強化`;
+  }
+
+  return { cost, benefit };
+}
 
 export function getRoadCostForElevation(elevation: RoadElevation, embedUtilities = false): number {
   const base = elevation === 2 ? 75 : elevation === 1 ? 55 : TOOL_SPECS.road.cost;
@@ -191,6 +288,10 @@ export function createInitialCityState(cityName = 'アオゾラ市'): CityState 
     funds: INITIAL_FUNDS,
     grid,
     unlockedSectors,
+    taxRates: { ...DEFAULT_TAX_RATES },
+    ordinances: { ...DEFAULT_ORDINANCES },
+    loanBalance: 0,
+    achievedMilestones: [],
     rci: { residential: 65, commercial: 35, industrial: 55 },
     metrics: {
       population: 0,
@@ -202,6 +303,8 @@ export function createInitialCityState(cityName = 'アオゾラ市'): CityState 
       powerConsumed: 0,
       waterProduced: 0,
       waterConsumed: 0,
+      wasteProduced: 0,
+      wasteCapacity: 0,
       dailyTaxIncome: 0,
       dailyUpkeep: 0,
       dailyNetIncome: 0,
@@ -461,7 +564,17 @@ export function getStructureRefund(tile: TileState): number {
   if (tile.structure === 'industrial') return Math.floor(TOOL_SPECS.zone_industrial.cost * 0.5);
   if (tile.structure !== 'none') {
     const spec = TOOL_SPECS[tile.structure as ToolId];
-    return spec ? Math.floor(spec.cost * 0.6) : 0;
+    if (!spec) return 0;
+    let totalInvested = spec.cost;
+    if (isUpgradeableFacility(tile.structure)) {
+      if (tile.level >= 2) {
+        totalInvested += getFacilityUpgradeInfo(tile.structure, 1)?.cost ?? 0;
+      }
+      if (tile.level >= 3) {
+        totalInvested += getFacilityUpgradeInfo(tile.structure, 2)?.cost ?? 0;
+      }
+    }
+    return Math.floor(totalInvested * 0.6);
   }
   if (tile.zone) {
     return 10;
@@ -772,9 +885,9 @@ export function applyToolOnTiles(
         tile.ruined = false;
         tile.unservicedDays = 0;
         tile.upgradeProgress = 0;
-        if (tool === 'wind_turbine' || tool === 'coal_plant') {
+        if (tool === 'wind_turbine' || tool === 'solar_plant' || tool === 'coal_plant' || tool === 'garbage_dump') {
           tile.hasPowerCable = true;
-        } else if (tool === 'water_tower') {
+        } else if (tool === 'water_tower' || tool === 'sewage_plant') {
           tile.hasWaterPipe = true;
         }
         changed = true;
@@ -797,22 +910,30 @@ export function applyToolOnTiles(
   return { applied: changed, netCost };
 }
 
-function getBuildingPowerUse(tile: TileState): number {
+function getBuildingPowerUse(tile: TileState, ecoDiscount = 1): number {
   if (tile.structure === 'none' || tile.structure === 'road' || tile.ruined) return 0;
-  if (tile.structure === 'residential') return TOOL_SPECS.zone_residential.powerUse * tile.level;
-  if (tile.structure === 'commercial') return TOOL_SPECS.zone_commercial.powerUse * tile.level;
-  if (tile.structure === 'industrial') return TOOL_SPECS.zone_industrial.powerUse * tile.level;
-  const spec = TOOL_SPECS[tile.structure as ToolId];
-  return spec ? spec.powerUse : 0;
+  let base = 0;
+  if (tile.structure === 'residential') base = TOOL_SPECS.zone_residential.powerUse * tile.level;
+  else if (tile.structure === 'commercial') base = TOOL_SPECS.zone_commercial.powerUse * tile.level;
+  else if (tile.structure === 'industrial') base = TOOL_SPECS.zone_industrial.powerUse * tile.level;
+  else {
+    const spec = TOOL_SPECS[tile.structure as ToolId];
+    base = spec ? spec.powerUse : 0;
+  }
+  return Math.round(base * ecoDiscount);
 }
 
-function getBuildingWaterUse(tile: TileState): number {
+function getBuildingWaterUse(tile: TileState, ecoDiscount = 1): number {
   if (tile.structure === 'none' || tile.structure === 'road' || tile.ruined) return 0;
-  if (tile.structure === 'residential') return TOOL_SPECS.zone_residential.waterUse * tile.level;
-  if (tile.structure === 'commercial') return TOOL_SPECS.zone_commercial.waterUse * tile.level;
-  if (tile.structure === 'industrial') return TOOL_SPECS.zone_industrial.waterUse * tile.level;
-  const spec = TOOL_SPECS[tile.structure as ToolId];
-  return spec ? spec.waterUse : 0;
+  let base = 0;
+  if (tile.structure === 'residential') base = TOOL_SPECS.zone_residential.waterUse * tile.level;
+  else if (tile.structure === 'commercial') base = TOOL_SPECS.zone_commercial.waterUse * tile.level;
+  else if (tile.structure === 'industrial') base = TOOL_SPECS.zone_industrial.waterUse * tile.level;
+  else {
+    const spec = TOOL_SPECS[tile.structure as ToolId];
+    base = spec ? spec.waterUse : 0;
+  }
+  return Math.round(base * ecoDiscount);
 }
 
 function getOccupantsForBuilding(structure: StructureType, level: 0 | 1 | 2 | 3, ruined: boolean): number {
@@ -886,13 +1007,19 @@ export function recomputeCityNetworksAndMetrics(state: CityState): void {
   for (let z = 0; z < GRID_SIZE; z++) {
     for (let x = 0; x < GRID_SIZE; x++) {
       const tile = grid[z][x];
-      if (tile.structure === 'wind_turbine' || tile.structure === 'coal_plant') {
-        powerProduced += TOOL_SPECS[tile.structure].powerOutput;
+      const lvl = Math.max(1, Math.min(3, tile.level || 1)) as 1 | 2 | 3;
+      if (
+        tile.structure === 'wind_turbine' ||
+        tile.structure === 'solar_plant' ||
+        tile.structure === 'coal_plant' ||
+        tile.structure === 'garbage_dump'
+      ) {
+        powerProduced += Math.round(TOOL_SPECS[tile.structure].powerOutput * FACILITY_OUTPUT_MULT[lvl]);
         tile.hasPowerCable = true;
         tile.connectedToPowerGrid = true;
         powerQueue.push({ x, z });
-      } else if (tile.structure === 'water_tower') {
-        waterProduced += TOOL_SPECS.water_tower.waterOutput;
+      } else if (tile.structure === 'water_tower' || tile.structure === 'sewage_plant') {
+        waterProduced += Math.round(TOOL_SPECS[tile.structure].waterOutput * FACILITY_OUTPUT_MULT[lvl]);
         tile.hasWaterPipe = true;
         tile.connectedToWaterGrid = true;
         waterQueue.push({ x, z });
@@ -932,13 +1059,17 @@ export function recomputeCityNetworksAndMetrics(state: CityState): void {
   bfsConduit(waterQueue, 'hasWaterPipe', 'connectedToWaterGrid');
 
   // 3. Tally consumption and determine actual supply (Capacity > Consumption)
+  const ordinances = state.ordinances ?? DEFAULT_ORDINANCES;
+  const taxRates = state.taxRates ?? DEFAULT_TAX_RATES;
+  const ecoDiscount = ordinances.ecoConservation ? 0.85 : 1;
+
   let powerConsumed = 0;
   let waterConsumed = 0;
   for (let z = 0; z < GRID_SIZE; z++) {
     for (let x = 0; x < GRID_SIZE; x++) {
       const tile = grid[z][x];
-      powerConsumed += getBuildingPowerUse(tile);
-      waterConsumed += getBuildingWaterUse(tile);
+      powerConsumed += getBuildingPowerUse(tile, ecoDiscount);
+      waterConsumed += getBuildingWaterUse(tile, ecoDiscount);
     }
   }
 
@@ -994,7 +1125,22 @@ export function recomputeCityNetworksAndMetrics(state: CityState): void {
       } else if (src.structure === 'commercial') {
         spec = TOOL_SPECS.zone_commercial;
       } else if (src.structure !== 'residential') {
-        spec = TOOL_SPECS[src.structure as ToolId];
+        const raw = TOOL_SPECS[src.structure as ToolId];
+        if (raw) {
+          const lvl = Math.max(1, Math.min(3, src.level || 1)) as 1 | 2 | 3;
+          const effMult = FACILITY_EFFECT_MULT[lvl];
+          const extraRad = lvl === 3 ? 2 : lvl === 2 ? 1 : 0;
+          const cleanScrubber = (src.structure === 'coal_plant' || src.structure === 'garbage_dump') && lvl === 3 ? 0.78 : 1;
+          spec = {
+            landValueBoost: Math.round(raw.landValueBoost * effMult),
+            landValueRadius: raw.landValueRadius > 0 ? raw.landValueRadius + extraRad : 0,
+            pollution:
+              raw.pollution < 0
+                ? Math.round(raw.pollution * effMult)
+                : Math.round(raw.pollution * cleanScrubber),
+            pollutionRadius: raw.pollutionRadius > 0 ? raw.pollutionRadius + (raw.pollution < 0 ? extraRad : 0) : 0,
+          };
+        }
       }
 
       if (!spec) continue;
@@ -1033,11 +1179,39 @@ export function recomputeCityNetworksAndMetrics(state: CityState): void {
           adjCongestion = Math.max(adjCongestion, grid[nz][nx].trafficLoad);
         }
       }
-      tile.pollution = Math.max(0, Math.min(100, Math.round(tile.pollution)));
+      tile.pollution = Math.max(
+        0,
+        Math.min(100, Math.round(tile.pollution * (ordinances.ecoConservation ? 0.8 : 1))),
+      );
+      const beautyBonus = ordinances.beautification ? 8 : 0;
       tile.landValue = Math.max(
         5,
-        Math.min(100, Math.round(tile.landValue - tile.pollution * 0.75 - (adjCongestion > 65 ? 12 : 0))),
+        Math.min(100, Math.round(tile.landValue + beautyBonus - tile.pollution * 0.75 - (adjCongestion > 65 ? 12 : 0))),
       );
+    }
+  }
+
+  // Track civic health, education, sewage & waste coverage
+  const hospitals: Array<{ x: number; z: number; lvl: 1 | 2 | 3 }> = [];
+  const schools: Array<{ x: number; z: number; lvl: 1 | 2 | 3 }> = [];
+  const sewagePlants: Array<{ x: number; z: number; lvl: 1 | 2 | 3 }> = [];
+  let wasteCapacity = 0;
+  for (let z = 0; z < GRID_SIZE; z++) {
+    for (let x = 0; x < GRID_SIZE; x++) {
+      const t = grid[z][x];
+      const lvl = Math.max(1, Math.min(3, t.level || 1)) as 1 | 2 | 3;
+      if (t.ruined) continue;
+      if (t.structure === 'garbage_dump') {
+        wasteCapacity += lvl === 1 ? 160 : lvl === 2 ? 350 : 640;
+      } else if (t.structure === 'recycling_center' && t.hasPower && t.hasWater) {
+        wasteCapacity += lvl === 1 ? 120 : lvl === 2 ? 260 : 480;
+      } else if (t.structure === 'sewage_plant' && t.hasPower) {
+        sewagePlants.push({ x, z, lvl });
+      }
+      if (t.hasPower && t.hasWater) {
+        if (t.structure === 'hospital') hospitals.push({ x, z, lvl });
+        else if (t.structure === 'school') schools.push({ x, z, lvl });
+      }
     }
   }
 
@@ -1087,6 +1261,37 @@ export function recomputeCityNetworksAndMetrics(state: CityState): void {
         if (tile.structure === 'residential') {
           happy -= Math.round(tile.pollution * 0.65);
         }
+        if (ordinances.freeTransit) happy += 6;
+        if (ordinances.beautification) happy += 5;
+        let bestHospBonus = 0;
+        for (const h of hospitals) {
+          if (Math.hypot(h.x - x, h.z - z) <= 6.5 + (h.lvl - 1) * 1.2) {
+            bestHospBonus = Math.max(bestHospBonus, h.lvl === 3 ? 22 : h.lvl === 2 ? 15 : 10);
+          }
+        }
+        happy += bestHospBonus;
+
+        let bestSchoolBonus = 0;
+        for (const s of schools) {
+          if (Math.hypot(s.x - x, s.z - z) <= 5.5 + (s.lvl - 1)) {
+            bestSchoolBonus = Math.max(bestSchoolBonus, s.lvl === 3 ? 13 : s.lvl === 2 ? 9 : 6);
+          }
+        }
+        happy += bestSchoolBonus;
+
+        if (tile.hasWater && sewagePlants.length > 0) {
+          let bestSewageBonus = 4;
+          for (const sw of sewagePlants) {
+            if (Math.hypot(sw.x - x, sw.z - z) <= 7 + sw.lvl * 1.5) {
+              bestSewageBonus = Math.max(bestSewageBonus, sw.lvl === 3 ? 11 : sw.lvl === 2 ? 8 : 5);
+            }
+          }
+          happy += bestSewageBonus;
+        }
+
+        const zoneTax = taxRates[tile.structure];
+        happy += Math.round((9 - zoneTax) * 2.2);
+
         let nearCongestion = false;
         for (const d of DIRS) {
           const nx = x + d.x;
@@ -1103,28 +1308,41 @@ export function recomputeCityNetworksAndMetrics(state: CityState): void {
 
         const efficiency = nearCongestion ? 0.78 : 1;
         const happyMult = 0.65 + (tile.happiness / 100) * 0.55;
+        const taxMult = zoneTax / 9;
 
         if (tile.structure === 'residential') {
           population += tile.occupants;
-          dailyTaxIncome += Math.round((tile.level === 1 ? 14 : tile.level === 2 ? 42 : 95) * happyMult * efficiency);
+          dailyTaxIncome += Math.round((tile.level === 1 ? 14 : tile.level === 2 ? 42 : 95) * happyMult * efficiency * taxMult);
         } else if (tile.structure === 'commercial') {
           commercialJobs += tile.occupants;
-          dailyTaxIncome += Math.round((tile.level === 1 ? 18 : tile.level === 2 ? 52 : 118) * happyMult * efficiency);
+          dailyTaxIncome += Math.round((tile.level === 1 ? 18 : tile.level === 2 ? 52 : 118) * happyMult * efficiency * taxMult);
         } else if (tile.structure === 'industrial') {
           industrialJobs += tile.occupants;
-          dailyTaxIncome += Math.round((tile.level === 1 ? 20 : tile.level === 2 ? 56 : 120) * efficiency);
+          dailyTaxIncome += Math.round((tile.level === 1 ? 20 : tile.level === 2 ? 56 : 120) * efficiency * taxMult);
         }
       } else {
         const spec = TOOL_SPECS[tile.structure as ToolId];
-        if (spec) dailyUpkeep += spec.upkeep;
+        if (spec) {
+          const lvl = Math.max(1, Math.min(3, tile.level || 1)) as 1 | 2 | 3;
+          dailyUpkeep += Math.round(spec.upkeep * FACILITY_UPKEEP_MULT[lvl]);
+        }
       }
     }
   }
 
-  const jobs = commercialJobs + industrialJobs;
-  const avgHappiness = happinessCount > 0 ? Math.round(happinessSum / happinessCount) : 78;
+  if (ordinances.freeTransit) dailyUpkeep += 25;
+  if (ordinances.ecoConservation) dailyUpkeep += 20;
+  if (ordinances.beautification) dailyUpkeep += 30;
+  if ((state.loanBalance ?? 0) > 0) {
+    dailyUpkeep += Math.round((state.loanBalance / LOAN_UNIT_AMOUNT) * LOAN_UNIT_INTEREST);
+  }
 
-  state.rci = calculateRCIDemand(population, commercialJobs, industrialJobs, avgHappiness);
+  const jobs = commercialJobs + industrialJobs;
+  const wasteProduced = Math.round(population * 0.45 + commercialJobs * 0.25 + industrialJobs * 0.4);
+  const wastePenalty = population >= 160 && wasteProduced > wasteCapacity ? 4 : 0;
+  const avgHappiness = happinessCount > 0 ? Math.max(5, Math.round(happinessSum / happinessCount) - wastePenalty) : 78;
+
+  state.rci = calculateRCIDemand(population, commercialJobs, industrialJobs, avgHappiness, taxRates);
   state.metrics = {
     population,
     jobs,
@@ -1135,6 +1353,8 @@ export function recomputeCityNetworksAndMetrics(state: CityState): void {
     powerConsumed,
     waterProduced,
     waterConsumed,
+    wasteProduced,
+    wasteCapacity,
     dailyTaxIncome,
     dailyUpkeep,
     dailyNetIncome: dailyTaxIncome - dailyUpkeep,
@@ -1148,18 +1368,25 @@ export function calculateRCIDemand(
   commercialJobs: number,
   industrialJobs: number,
   happiness: number,
+  taxRates: TaxRates = DEFAULT_TAX_RATES,
 ): RCIDemand {
   const totalJobs = commercialJobs + industrialJobs;
   const happyOffset = (happiness - 65) * 0.35;
 
   const jobRatioDiff = totalJobs * 1.15 - population;
-  const rRaw = population === 0 && totalJobs === 0 ? 65 : 22 + jobRatioDiff * 1.2 + happyOffset;
+  const rRaw =
+    (population === 0 && totalJobs === 0 ? 65 : 22 + jobRatioDiff * 1.2 + happyOffset) +
+    (9 - taxRates.residential) * 4;
 
   const targetCom = population * 0.42 + industrialJobs * 0.2;
-  const cRaw = population === 0 ? 35 : 18 + (targetCom - commercialJobs) * 1.8 + happyOffset * 0.5;
+  const cRaw =
+    (population === 0 ? 35 : 18 + (targetCom - commercialJobs) * 1.8 + happyOffset * 0.5) +
+    (9 - taxRates.commercial) * 4;
 
   const targetInd = commercialJobs * 0.8 + population * 0.28;
-  const iRaw = population === 0 && totalJobs === 0 ? 55 : 20 + (targetInd - industrialJobs) * 1.5;
+  const iRaw =
+    (population === 0 && totalJobs === 0 ? 55 : 20 + (targetInd - industrialJobs) * 1.5) +
+    (9 - taxRates.industrial) * 4;
 
   const clampDemand = (v: number) => Math.max(-100, Math.min(100, Math.round(v)));
   return {
@@ -1268,10 +1495,15 @@ export function updateTrafficAndRoutes(state: CityState): void {
   const { grid } = state;
   const originMap = new Map<number, { road: GridCoord; weight: number }>();
   const workRoadNodes: GridCoord[] = [];
+  const busDepots: Array<{ x: number; z: number; level: 1 | 2 | 3 }> = [];
 
   for (let z = 0; z < GRID_SIZE; z++) {
     for (let x = 0; x < GRID_SIZE; x++) {
       const t = grid[z][x];
+      if (t.structure === 'bus_depot' && !t.ruined) {
+        const lvl = Math.max(1, Math.min(3, t.level || 1)) as 1 | 2 | 3;
+        busDepots.push({ x, z, level: lvl });
+      }
       if (t.elevatedRoad) {
         t.elevatedRoad.trafficLoad = 0;
         t.elevatedRoad.congested = false;
@@ -1311,6 +1543,7 @@ export function updateTrafficAndRoutes(state: CityState): void {
   const resRoadNodes = Array.from(originMap.values());
   const routes: CarRoute[] = [];
   let nextRouteId = 1;
+  const maxBusLevel = busDepots.reduce((m, d) => Math.max(m, d.level), 0);
 
   if (workRoadNodes.length > 0 && resRoadNodes.length > 0) {
     bfsGoalCounter++;
@@ -1342,24 +1575,36 @@ export function updateTrafficAndRoutes(state: CityState): void {
           }
         }
         if (routes.length < 36) {
+          const busMod = maxBusLevel >= 3 ? 2 : maxBusLevel === 2 ? 3 : 4;
+          const isBus = (busDepots.length > 0 || state.ordinances?.freeTransit) && s % busMod === (busMod === 2 ? 0 : 1);
           routes.push({
             id: nextRouteId++,
             path,
-            colorIndex: s % 6,
-            speed: 3.2 + (s % 3) * 0.55,
+            colorIndex: isBus ? 6 : s % 6,
+            speed: isBus ? 2.9 : 3.2 + (s % 3) * 0.55,
           });
         }
       }
     }
   }
 
+  const transitMult = state.ordinances?.freeTransit ? 0.85 : 1;
   for (let z = 0; z < GRID_SIZE; z++) {
     for (let x = 0; x < GRID_SIZE; x++) {
       const t = grid[z][x];
+      let busFactor = 1;
+      for (const d of busDepots) {
+        if (Math.hypot(d.x - x, d.z - z) <= 7.5 + (d.level - 1) * 1.5) {
+          busFactor = Math.min(busFactor, d.level === 3 ? 0.4 : d.level === 2 ? 0.52 : 0.65);
+        }
+      }
+      const roadMult = busFactor * transitMult;
       if (t.structure === 'road') {
+        t.trafficLoad = Math.round(t.trafficLoad * roadMult);
         t.congested = t.trafficLoad >= 70;
       }
       if (t.elevatedRoad) {
+        t.elevatedRoad.trafficLoad = Math.round(t.elevatedRoad.trafficLoad * roadMult);
         t.elevatedRoad.congested = t.elevatedRoad.trafficLoad >= 70;
       }
     }
@@ -1368,11 +1613,25 @@ export function updateTrafficAndRoutes(state: CityState): void {
   state.activeCarRoutes = routes;
 }
 
-export function stepSimulationDay(state: CityState): { topologyChanged: boolean } {
+export function stepSimulationDay(
+  state: CityState,
+): { topologyChanged: boolean; milestoneReached?: { title: string; reward: number } } {
   let topologyChanged = false;
   state.day += 1;
+  state.hour = (state.hour + 6) % 24;
 
   const { grid, rci } = state;
+
+  const schoolPositions: Array<{ x: number; z: number; lvl: 1 | 2 | 3 }> = [];
+  for (let z = 0; z < GRID_SIZE; z++) {
+    for (let x = 0; x < GRID_SIZE; x++) {
+      const t = grid[z][x];
+      if (t.structure === 'school' && !t.ruined && t.hasPower && t.hasWater) {
+        const lvl = Math.max(1, Math.min(3, t.level || 1)) as 1 | 2 | 3;
+        schoolPositions.push({ x, z, lvl });
+      }
+    }
+  }
 
   for (let z = 0; z < GRID_SIZE; z++) {
     for (let x = 0; x < GRID_SIZE; x++) {
@@ -1420,8 +1679,16 @@ export function stepSimulationDay(state: CityState): { topologyChanged: boolean 
         const requiredLandValue = tile.level === 1 ? 38 : 56;
         const requiredHappiness = tile.level === 1 ? 58 : 70;
         if (tile.landValue >= requiredLandValue && tile.happiness >= requiredHappiness) {
-          const growthRate = 18 + (tile.landValue - requiredLandValue) * 0.6 + (tile.happiness - requiredHappiness) * 0.5;
-          tile.upgradeProgress += Math.max(12, Math.min(45, growthRate));
+          let schoolBoost = 1;
+          for (const s of schoolPositions) {
+            if (Math.hypot(s.x - x, s.z - z) <= 5.5 + (s.lvl - 1)) {
+              schoolBoost = Math.max(schoolBoost, s.lvl === 3 ? 1.6 : s.lvl === 2 ? 1.4 : 1.25);
+            }
+          }
+          const growthRate =
+            (18 + (tile.landValue - requiredLandValue) * 0.6 + (tile.happiness - requiredHappiness) * 0.5) *
+            schoolBoost;
+          tile.upgradeProgress += Math.max(12, Math.min(55, growthRate));
           if (tile.upgradeProgress >= 100) {
             tile.level = (tile.level + 1) as 2 | 3;
             tile.upgradeProgress = 0;
@@ -1438,11 +1705,94 @@ export function stepSimulationDay(state: CityState): { topologyChanged: boolean 
   recomputeCityNetworksAndMetrics(state);
 
   state.funds += state.metrics.dailyNetIncome;
+
+  if (!state.achievedMilestones) state.achievedMilestones = [];
+  let milestoneReached: { title: string; reward: number } | undefined;
+  for (const ms of CITY_MILESTONES) {
+    if (state.metrics.population >= ms.threshold && !state.achievedMilestones.includes(ms.threshold)) {
+      state.achievedMilestones.push(ms.threshold);
+      state.funds += ms.reward;
+      milestoneReached = { title: ms.title, reward: ms.reward };
+    }
+  }
+
   if (topologyChanged) {
     state.revision += 1;
   }
 
-  return { topologyChanged };
+  return { topologyChanged, milestoneReached };
+}
+
+export function upgradeFacilityAt(
+  state: CityState,
+  x: number,
+  z: number,
+): { upgraded: boolean; cost: number; newLevel?: 2 | 3; reason?: string } {
+  if (!inBounds(x, z)) return { upgraded: false, cost: 0, reason: '範囲外です' };
+  const tile = state.grid[z][x];
+  if (!isUpgradeableFacility(tile.structure)) {
+    return { upgraded: false, cost: 0, reason: 'この施設は手動アップグレード対象外です' };
+  }
+  if (tile.level >= 3) {
+    return { upgraded: false, cost: 0, reason: 'すでに最大レベル (Lv.3) です' };
+  }
+  const info = getFacilityUpgradeInfo(tile.structure, tile.level);
+  if (!info) return { upgraded: false, cost: 0 };
+  if (state.funds < info.cost) {
+    return {
+      upgraded: false,
+      cost: info.cost,
+      reason: `アップグレード資金が不足しています（必要: $${info.cost.toLocaleString()}）`,
+    };
+  }
+
+  const nextLevel = Math.min(3, Math.max(2, (tile.level || 1) + 1)) as 2 | 3;
+  tile.level = nextLevel;
+  state.funds -= info.cost;
+  state.revision += 1;
+  recomputeCityNetworksAndMetrics(state);
+  if (tile.structure === 'bus_depot') {
+    updateTrafficAndRoutes(state);
+  }
+  return { upgraded: true, cost: info.cost, newLevel: nextLevel };
+}
+
+export function setCityTaxRate(state: CityState, sector: ZoneType, rate: number): void {
+  if (!state.taxRates) state.taxRates = { ...DEFAULT_TAX_RATES };
+  state.taxRates[sector] = Math.max(5, Math.min(18, Math.round(rate)));
+  recomputeCityNetworksAndMetrics(state);
+}
+
+export function toggleCityOrdinance(state: CityState, key: keyof CityOrdinances): void {
+  if (!state.ordinances) state.ordinances = { ...DEFAULT_ORDINANCES };
+  state.ordinances[key] = !state.ordinances[key];
+  if (key === 'freeTransit') {
+    updateTrafficAndRoutes(state);
+  }
+  recomputeCityNetworksAndMetrics(state);
+}
+
+export function takeCityLoan(state: CityState): { ok: boolean; reason?: string } {
+  if ((state.loanBalance ?? 0) >= LOAN_UNIT_AMOUNT * 3) {
+    return { ok: false, reason: '市債の借入上限 ($30,000) に達しています' };
+  }
+  state.loanBalance = (state.loanBalance ?? 0) + LOAN_UNIT_AMOUNT;
+  state.funds += LOAN_UNIT_AMOUNT;
+  recomputeCityNetworksAndMetrics(state);
+  return { ok: true };
+}
+
+export function repayCityLoan(state: CityState): { ok: boolean; reason?: string } {
+  if ((state.loanBalance ?? 0) < LOAN_UNIT_AMOUNT) {
+    return { ok: false, reason: '返済できる借入残高がありません' };
+  }
+  if (state.funds < LOAN_UNIT_AMOUNT) {
+    return { ok: false, reason: '返済に必要な資金 ($10,000) が不足しています' };
+  }
+  state.loanBalance -= LOAN_UNIT_AMOUNT;
+  state.funds -= LOAN_UNIT_AMOUNT;
+  recomputeCityNetworksAndMetrics(state);
+  return { ok: true };
 }
 
 export function getTileInspectorInfo(state: CityState, x: number, z: number): TileInspectorInfo | null {
@@ -1458,13 +1808,20 @@ export function getTileInspectorInfo(state: CityState, x: number, z: number): Ti
     residential: tile.level === 1 ? '一軒家' : tile.level === 2 ? '中規模アパート' : '高層マンション',
     commercial: tile.level === 1 ? '路面店舗' : tile.level === 2 ? '商業オフィスビル' : 'ショッピングタワー',
     industrial: tile.level === 1 ? '町工場' : tile.level === 2 ? '物流倉庫群' : '大型製造工場',
-    wind_turbine: '風力タービン',
-    coal_plant: '石炭発電所',
-    water_tower: '給水塔',
-    park_small: '小さな公園',
-    fountain_plaza: '噴水広場',
-    police_station: '警察署',
-    fire_station: '消防署',
+    wind_turbine: tile.level === 3 ? '超大型風力タワー' : tile.level === 2 ? '大型風力タービン' : '風力タービン',
+    solar_plant: tile.level === 3 ? '次世代ソーラー発電拠点' : tile.level === 2 ? '高出力太陽光発電所' : '太陽光発電所',
+    coal_plant: tile.level === 3 ? '脱硫型大型石炭発電所' : tile.level === 2 ? '増強石炭発電所' : '石炭発電所',
+    water_tower: tile.level === 3 ? '大型ドーム貯水塔' : tile.level === 2 ? '高圧給水塔' : '給水塔',
+    sewage_plant: tile.level === 3 ? '高度UV下水処理場' : tile.level === 2 ? '拡充下水処理場' : '下水処理場',
+    garbage_dump: tile.level === 3 ? '先端サーマルごみ処理場' : tile.level === 2 ? '高効率ごみ処理場' : 'ごみ処理場',
+    recycling_center: tile.level === 3 ? '総合資源循環センター' : tile.level === 2 ? '広域リサイクル工場' : 'リサイクル工場',
+    park_small: tile.level === 3 ? '記念都市公園' : tile.level === 2 ? '整備された公園' : '小さな公園',
+    fountain_plaza: tile.level === 3 ? 'グランド噴水広場' : tile.level === 2 ? '光の噴水広場' : '噴水広場',
+    school: tile.level === 3 ? '市立総合学園' : tile.level === 2 ? '市立中学校・高校' : '市立学校',
+    hospital: tile.level === 3 ? '救命救急医療センター' : tile.level === 2 ? '地域中核病院' : '総合病院',
+    police_station: tile.level === 3 ? '中央警察本部' : tile.level === 2 ? '管区警察署' : '警察署',
+    fire_station: tile.level === 3 ? '高度防災消防本部' : tile.level === 2 ? '拡充消防署' : '消防署',
+    bus_depot: tile.level === 3 ? '市営バスターミナル' : tile.level === 2 ? '中央バス営業所' : 'バス営業所',
   };
 
   const categoryMap: Record<StructureType, string> = {
@@ -1474,12 +1831,19 @@ export function getTileInspectorInfo(state: CityState, x: number, z: number): Ti
     commercial: '商業区画',
     industrial: '工業区画',
     wind_turbine: '電力施設',
+    solar_plant: '電力施設',
     coal_plant: '電力施設',
     water_tower: '水道施設',
+    sewage_plant: '下水・水質施設',
+    garbage_dump: '衛生・ごみ処理施設',
+    recycling_center: '環境・衛生施設',
     park_small: '公園・レジャー',
     fountain_plaza: '公園・レジャー',
+    school: '教育・公共サービス',
+    hospital: '医療・公共サービス',
     police_station: '公共サービス',
     fire_station: '公共サービス',
+    bus_depot: '公共交通インフラ',
   };
 
   let taxContribution = 0;
@@ -1492,7 +1856,8 @@ export function getTileInspectorInfo(state: CityState, x: number, z: number): Ti
     taxContribution = tile.level === 1 ? 20 : tile.level === 2 ? 56 : 120;
   } else if (tile.structure !== 'none') {
     const spec = TOOL_SPECS[tile.structure as ToolId];
-    upkeepCost = spec ? spec.upkeep : 0;
+    const lvl = Math.max(1, Math.min(3, tile.level || 1)) as 1 | 2 | 3;
+    upkeepCost = spec ? Math.round(spec.upkeep * FACILITY_UPKEEP_MULT[lvl]) : 0;
   }
   if (tile.elevatedRoad) {
     upkeepCost += getRoadUpkeepForElevation(tile.elevatedRoad.elevation);
@@ -1544,14 +1909,50 @@ export function getTileInspectorInfo(state: CityState, x: number, z: number): Ti
     : tile.trafficLoad;
   const congested = tile.congested || Boolean(tile.elevatedRoad?.congested);
 
+  const upgradeInfo = getFacilityUpgradeInfo(tile.structure, tile.level);
+  let performanceText: string | null = null;
+  if (tile.structure !== 'none' && tile.structure !== 'road') {
+    const spec = TOOL_SPECS[tile.structure as ToolId];
+    const lvl = Math.max(1, Math.min(3, tile.level || 1)) as 1 | 2 | 3;
+    if (tile.structure === 'garbage_dump') {
+      const cap = lvl === 1 ? 160 : lvl === 2 ? 350 : 640;
+      const pow = Math.round(spec.powerOutput * FACILITY_OUTPUT_MULT[lvl]);
+      performanceText = `ごみ処理 ${cap}t · 余熱発電 +${pow} MW`;
+    } else if (tile.structure === 'sewage_plant') {
+      const wat = Math.round(spec.waterOutput * FACILITY_OUTPUT_MULT[lvl]);
+      performanceText = `再生水供給 +${wat} kL · 水質浄化`;
+    } else if (tile.structure === 'recycling_center') {
+      const cap = lvl === 1 ? 120 : lvl === 2 ? 260 : 480;
+      performanceText = `資源処理 ${cap}t · 周辺環境浄化`;
+    } else if (tile.structure === 'bus_depot') {
+      const red = lvl === 3 ? 60 : lvl === 2 ? 48 : 35;
+      performanceText = `周辺渋滞を ${red}% 緩和`;
+    } else if (spec && spec.powerOutput > 0) {
+      const pow = Math.round(spec.powerOutput * FACILITY_OUTPUT_MULT[lvl]);
+      performanceText = `発電出力 +${pow} MW`;
+    } else if (spec && spec.waterOutput > 0) {
+      const wat = Math.round(spec.waterOutput * FACILITY_OUTPUT_MULT[lvl]);
+      performanceText = `給水能力 +${wat} kL`;
+    }
+  }
+
+  const maxLevel =
+    tile.structure === 'residential' ||
+    tile.structure === 'commercial' ||
+    tile.structure === 'industrial' ||
+    isUpgradeableFacility(tile.structure)
+      ? 3
+      : 1;
+
   return {
     x,
     z,
+    structure: tile.structure,
     title,
     subtitle: `座標 (${x + 1}, ${z + 1}) · 標高 ${tile.terrainHeight.toFixed(1)}m`,
     categoryLabel,
     level: tile.level,
-    maxLevel: tile.structure === 'residential' || tile.structure === 'commercial' || tile.structure === 'industrial' ? 3 : 1,
+    maxLevel,
     occupants: tile.occupants,
     occupantLabel,
     hasPower: tile.hasPower,
@@ -1570,6 +1971,9 @@ export function getTileInspectorInfo(state: CityState, x: number, z: number): Ti
     trafficLoad,
     congested,
     upgradeProgress: Math.round(tile.upgradeProgress),
+    upgradeCost: upgradeInfo ? upgradeInfo.cost : null,
+    upgradeBenefit: upgradeInfo ? upgradeInfo.benefit : null,
+    performanceText,
     taxContribution,
     upkeepCost,
     environmentVerdict,

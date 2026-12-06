@@ -1,20 +1,28 @@
-import React from 'react';
-import { Home, Play, RotateCcw } from 'lucide-react';
+import React, { useRef } from 'react';
+import { CheckCircle2, Download, Home, Play, RotateCcw, Upload } from 'lucide-react';
 import { CityState } from '../sim/types';
 
 interface PauseModalProps {
   city: CityState;
+  lastSavedAt: number | null;
   onResume: () => void;
   onResetCity: () => void;
+  onExportSave: () => void;
+  onImportSave: (file: File) => void;
   onBackToTitle: () => void;
 }
 
 export const PauseModal: React.FC<PauseModalProps> = ({
   city,
+  lastSavedAt,
   onResume,
   onResetCity,
+  onExportSave,
+  onImportSave,
   onBackToTitle,
 }) => {
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
   return (
     <div
       className="fixed inset-0 z-40 flex items-center justify-center p-4"
@@ -38,6 +46,12 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           <h2 id="pause-modal-title" className="text-xl font-extrabold mt-1">
             {city.cityName} — 市政メニュー
           </h2>
+          {lastSavedAt !== null && (
+            <div className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] text-emerald-400 font-semibold">
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              自動セーブ済み（{new Date(lastSavedAt).toLocaleTimeString('ja-JP')}）
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-3 gap-2.5 text-center">
@@ -69,6 +83,39 @@ export const PauseModal: React.FC<PauseModalProps> = ({
             <Play className="w-4 h-4 fill-current" />
             開発を再開する
           </button>
+
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={onExportSave}
+              className="py-2 px-2.5 rounded-lg font-semibold text-xs flex items-center justify-center gap-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5 text-sky-300" />
+              書き出し (JSON)
+            </button>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="py-2 px-2.5 rounded-lg font-semibold text-xs flex items-center justify-center gap-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 cursor-pointer"
+            >
+              <Upload className="w-3.5 h-3.5 text-emerald-300" />
+              読込 (JSON)
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="application/json,.json"
+              className="sr-only"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) {
+                  onImportSave(file);
+                  e.target.value = '';
+                }
+              }}
+            />
+          </div>
+
           <button
             type="button"
             onClick={onResetCity}

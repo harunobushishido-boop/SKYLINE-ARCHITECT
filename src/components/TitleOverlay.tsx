@@ -1,11 +1,14 @@
 import React from 'react';
-import { Play } from 'lucide-react';
+import { FolderOpen, Play } from 'lucide-react';
+import { SavedCitySummary } from '../sim/storage';
 
 interface TitleOverlayProps {
+  savedSummary: SavedCitySummary | null;
   onStart: () => void;
+  onResumeSaved: () => void;
 }
 
-export const TitleOverlay: React.FC<TitleOverlayProps> = ({ onStart }) => {
+export const TitleOverlay: React.FC<TitleOverlayProps> = ({ savedSummary, onStart, onResumeSaved }) => {
   return (
     <div
       className="fixed inset-0 z-30 flex flex-col justify-between p-8 md:p-12 pointer-events-none"
@@ -78,20 +81,43 @@ export const TitleOverlay: React.FC<TitleOverlayProps> = ({ onStart }) => {
             fontWeight="600"
             fontFamily="system-ui, -apple-system, sans-serif"
           >
-            36×36 地形高低差 · 上下水道 · 立体交差 · エリア拡張シミュレーション
+            36×36 地形高低差 · 上下水道 · 立体交差 · 条例予算 · 自動セーブ対応
           </text>
         </svg>
 
-        <div className="flex items-center gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+          {savedSummary && (
+            <button
+              type="button"
+              data-resume="true"
+              onClick={onResumeSaved}
+              className="inline-flex flex-col items-start px-6 py-2.5 rounded-lg text-left transition-transform active:scale-95 cursor-pointer shadow-xl"
+              style={{
+                backgroundColor: '#0284c7',
+                color: '#ffffff',
+                border: '1px solid #7dd3fc',
+              }}
+            >
+              <span className="inline-flex items-center gap-2 text-sm font-extrabold tracking-wide">
+                <FolderOpen className="w-4 h-4" />
+                つづきから再開（自動セーブ）
+              </span>
+              <span className="text-[11px] text-sky-100 tabular-nums mt-0.5">
+                {savedSummary.cityName} · {savedSummary.day}日目 · 人口 {savedSummary.population.toLocaleString()}人 · $
+                {savedSummary.funds.toLocaleString()}
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             data-start="true"
             onClick={onStart}
-            className="inline-flex items-center gap-3 px-7 py-3.5 rounded-lg text-base font-bold tracking-wide transition-transform active:scale-95 cursor-pointer shadow-xl"
+            className="inline-flex items-center gap-2.5 px-6 py-3.5 rounded-lg text-sm md:text-base font-bold tracking-wide transition-transform active:scale-95 cursor-pointer shadow-xl"
             style={{
-              backgroundColor: '#0284c7',
+              backgroundColor: savedSummary ? 'rgba(15, 23, 42, 0.92)' : '#0284c7',
               color: '#ffffff',
-              border: '1px solid #7dd3fc',
+              border: savedSummary ? '1px solid rgba(148, 163, 184, 0.7)' : '1px solid #7dd3fc',
             }}
           >
             <Play className="w-5 h-5 fill-current" />

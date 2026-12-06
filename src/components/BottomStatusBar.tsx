@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  CheckCircle2,
   Droplets,
   Edit3,
   FastForward,
@@ -19,6 +20,7 @@ import { CityState, SimSpeed } from '../sim/types';
 interface BottomStatusBarProps {
   city: CityState;
   speed: SimSpeed;
+  lastSavedAt: number | null;
   onChangeSpeed: (speed: SimSpeed) => void;
   onRenameCity: (name: string) => void;
 }
@@ -42,6 +44,7 @@ function formatDateAndSeason(day: number): { dateStr: string; season: string; te
 export const BottomStatusBar: React.FC<BottomStatusBarProps> = ({
   city,
   speed,
+  lastSavedAt,
   onChangeSpeed,
   onRenameCity,
 }) => {
@@ -191,15 +194,31 @@ export const BottomStatusBar: React.FC<BottomStatusBarProps> = ({
             />
           </form>
         ) : (
-          <button
-            type="button"
-            onClick={() => setEditing(true)}
-            aria-label={`都市名を変更: ${city.cityName}`}
-            className="flex items-center gap-1.5 px-3 py-0.5 rounded border border-slate-700/80 bg-slate-900/75 hover:bg-slate-800 transition-colors cursor-pointer"
-          >
-            <span className="font-bold tracking-wide text-slate-100">{city.cityName}</span>
-            <Edit3 className="w-3 h-3 text-slate-400" />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setEditing(true)}
+              aria-label={`都市名を変更: ${city.cityName}`}
+              className="flex items-center gap-1.5 px-3 py-0.5 rounded border border-slate-700/80 bg-slate-900/75 hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              <span className="font-bold tracking-wide text-slate-100">{city.cityName}</span>
+              <Edit3 className="w-3 h-3 text-slate-400" />
+            </button>
+            {lastSavedAt !== null && (
+              <span
+                className="hidden xl:inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-400/90 tabular-nums"
+                title={`最終自動セーブ: ${new Date(lastSavedAt).toLocaleTimeString('ja-JP')}`}
+                data-testid="autosave-badge"
+              >
+                <CheckCircle2 className="w-3 h-3" />
+                自動保存{' '}
+                {new Date(lastSavedAt).toLocaleTimeString('ja-JP', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
+              </span>
+            )}
+          </div>
         )}
       </div>
 

@@ -1,14 +1,35 @@
 import React from 'react';
-import { AlertTriangle, CheckCircle2, Droplets, Hammer, Smile, TrendingUp, Users, X, Zap } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowUpCircle,
+  CheckCircle2,
+  Droplets,
+  Hammer,
+  Smile,
+  TrendingUp,
+  Users,
+  X,
+  Zap,
+} from 'lucide-react';
 import { TileInspectorInfo } from '../sim/types';
 
 interface BuildingInspectorProps {
   info: TileInspectorInfo;
+  funds: number;
   onClose: () => void;
+  onUpgradeFacility: (x: number, z: number) => void;
   onBulldoze: (x: number, z: number) => void;
 }
 
-export const BuildingInspector: React.FC<BuildingInspectorProps> = ({ info, onClose, onBulldoze }) => {
+export const BuildingInspector: React.FC<BuildingInspectorProps> = ({
+  info,
+  funds,
+  onClose,
+  onUpgradeFacility,
+  onBulldoze,
+}) => {
+  const canAffordUpgrade = info.upgradeCost !== null && funds >= info.upgradeCost;
+
   return (
     <aside
       aria-label="建物詳細インスペクター"
@@ -42,11 +63,11 @@ export const BuildingInspector: React.FC<BuildingInspectorProps> = ({ info, onCl
       </div>
 
       {/* Body */}
-      <div className="p-3 space-y-2.5 text-xs">
+      <div className="p-3 space-y-2.5 text-xs max-h-[calc(100vh-140px)] overflow-y-auto">
         <div className="grid grid-cols-2 gap-2">
           <div className="p-2 rounded bg-slate-900/80 border border-slate-700/80">
             <div className="text-[10px] text-slate-400">建物レベル</div>
-            <div className="font-bold text-sm tabular-nums text-sky-300">
+            <div className="font-bold text-sm tabular-nums text-sky-300" data-testid="inspector-level">
               {info.level > 0 ? `Lv.${info.level} / ${info.maxLevel}` : '—'}
             </div>
           </div>
@@ -61,20 +82,69 @@ export const BuildingInspector: React.FC<BuildingInspectorProps> = ({ info, onCl
           </div>
         </div>
 
-        {info.maxLevel > 1 && info.level > 0 && info.level < info.maxLevel && !info.ruined && (
-          <div>
-            <div className="flex justify-between text-[11px] text-slate-300 mb-1">
-              <span>改築・レベルアップ進捗</span>
-              <span className="tabular-nums font-semibold">{info.upgradeProgress}%</span>
-            </div>
-            <div className="w-full h-1.5 rounded-full bg-slate-900 overflow-hidden">
-              <div
-                className="h-full bg-emerald-400 transition-all"
-                style={{ width: `${info.upgradeProgress}%` }}
-              />
-            </div>
+        {info.performanceText && (
+          <div className="px-2.5 py-1.5 rounded bg-sky-950/60 border border-sky-500/40 text-[11px] font-bold text-sky-200">
+            {info.performanceText}
           </div>
         )}
+
+        {/* Money-based Facility Upgrade Card */}
+        {info.upgradeCost !== null && info.upgradeBenefit && !info.ruined && (
+          <div className="p-2.5 rounded-lg bg-emerald-950/45 border border-emerald-500/50 space-y-1.5">
+            <div className="text-[11px] font-semibold text-emerald-200">
+              強化効果: {info.upgradeBenefit}
+            </div>
+            <button
+              type="button"
+              data-testid="upgrade-facility-btn"
+              onClick={() => onUpgradeFacility(info.x, info.z)}
+              disabled={!canAffordUpgrade}
+              className="w-full py-1.5 px-2.5 rounded font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+              style={{
+                backgroundColor: canAffordUpgrade ? '#059669' : '#334155',
+                color: '#ffffff',
+                border: canAffordUpgrade ? '1px solid #34d399' : '1px solid #475569',
+              }}
+            >
+              <ArrowUpCircle className="w-3.5 h-3.5" />
+              <span>
+                Lv.{info.level + 1} へアップグレード (${info.upgradeCost.toLocaleString()})
+              </span>
+            </button>
+          </div>
+        )}
+
+        {info.upgradeCost === null &&
+          info.maxLevel === 3 &&
+          info.level === 3 &&
+          info.structure !== 'residential' &&
+          info.structure !== 'commercial' &&
+          info.structure !== 'industrial' && (
+            <div className="px-2.5 py-1 rounded bg-amber-950/50 border border-amber-400/40 text-[11px] font-bold text-amber-200 text-center">
+              最大レベル (Lv.3) 到達済み
+            </div>
+          )}
+
+        {(info.structure === 'residential' ||
+          info.structure === 'commercial' ||
+          info.structure === 'industrial') &&
+          info.maxLevel > 1 &&
+          info.level > 0 &&
+          info.level < info.maxLevel &&
+          !info.ruined && (
+            <div>
+              <div className="flex justify-between text-[11px] text-slate-300 mb-1">
+                <span>改築・レベルアップ進捗</span>
+                <span className="tabular-nums font-semibold">{info.upgradeProgress}%</span>
+              </div>
+              <div className="w-full h-1.5 rounded-full bg-slate-900 overflow-hidden">
+                <div
+                  className="h-full bg-emerald-400 transition-all"
+                  style={{ width: `${info.upgradeProgress}%` }}
+                />
+              </div>
+            </div>
+          )}
 
         <div className="grid grid-cols-2 gap-2">
           <div

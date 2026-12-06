@@ -13,6 +13,7 @@ import {
   TILE_SIZE,
   TOOL_SPECS,
   TileState,
+  TimeOfDayMode,
   ToolId,
 } from '../sim/types';
 import {
@@ -47,6 +48,7 @@ interface CityViewportProps {
   roadElevation: RoadElevation;
   embedUtilities: boolean;
   infoView: InfoViewMode;
+  timeOfDay: TimeOfDayMode;
   selectedTile: GridCoord | null;
   cameraResetTrigger: number;
   onApplyTool: (tool: ToolId, coords: GridCoord[]) => void;
@@ -127,6 +129,7 @@ export const CityViewport: React.FC<CityViewportProps> = ({
   roadElevation,
   embedUtilities,
   infoView,
+  timeOfDay,
   selectedTile,
   cameraResetTrigger,
   onApplyTool,
@@ -147,6 +150,8 @@ export const CityViewport: React.FC<CityViewportProps> = ({
   embedUtilRef.current = embedUtilities;
   const infoViewRef = useRef(infoView);
   infoViewRef.current = infoView;
+  const timeOfDayRef = useRef<TimeOfDayMode>(timeOfDay);
+  timeOfDayRef.current = timeOfDay;
   const selectedTileRef = useRef(selectedTile);
   selectedTileRef.current = selectedTile;
   const onApplyRef = useRef(onApplyTool);
@@ -1032,16 +1037,19 @@ export const CityViewport: React.FC<CityViewportProps> = ({
           for (let z = 0; z < GRID_SIZE; z++) {
             for (let x = 0; x < GRID_SIZE; x++) {
               const tile = state.grid[z][x];
-              const needsUtil =
+              if (tile.structure === 'none' || tile.structure === 'road') continue;
+              const isZone =
                 tile.structure === 'residential' ||
                 tile.structure === 'commercial' ||
-                tile.structure === 'industrial' ||
-                tile.structure === 'police_station' ||
-                tile.structure === 'fire_station' ||
-                tile.structure === 'fountain_plaza';
-              if (needsUtil && (!tile.hasPower || !tile.hasWater)) {
-                const noP = !tile.hasPower;
-                const noW = !tile.hasWater;
+                tile.structure === 'industrial';
+              const spec = isZone
+                ? TOOL_SPECS[`zone_${tile.structure}` as ToolId]
+                : TOOL_SPECS[tile.structure as ToolId];
+              const reqPower = Boolean(spec && spec.powerUse > 0);
+              const reqWater = Boolean(spec && spec.waterUse > 0);
+              const noP = reqPower && !tile.hasPower;
+              const noW = reqWater && !tile.hasWater;
+              if (noP || noW) {
                 const tileBaseY = isWaterTile(tile) ? 0 : tile.terrainHeight;
                 nextWarnKey += `${x},${z}:${noP ? 1 : 0}${noW ? 1 : 0};`;
                 pendingWarns.push({ x, z, tileBaseY, level: tile.level, noP, noW });
@@ -1824,11 +1832,79 @@ export const CityViewport: React.FC<CityViewportProps> = ({
       frameId = window.setTimeout(poll, 5);
     };
 
+    let syncedTimeMode: TimeOfDayMode | null = null;
+    const applyAtmosphereLighting = (mode: TimeOfDayMode) => {
+      if (mode === syncedTimeMode) return;
+      syncedTimeMode = mode;
+      const fog = scene.fog as THREE.FogExp2;
+      if (mode === 'sunset') {
+        skyHorizonColor.setHex(0xf3b384);
+        fog.color.setHex(0xe8a97e);
+        fog.density = 0.0024;
+        skyMat.uniforms.uTopColor.value.setHex(0x28366b);
+        skyMat.uniforms.uMidColor.value.setHex(0xd97757);
+        skyMat.uniforms.uHorizonColor.value.setHex(0xf6bd88);
+        skyMat.uniforms.uSunColor.value.setHex(0xffd089);
+        sunDir.set(92, 26, 44).normalize();
+        sunLight.position.set(92, 26, 44);
+        sunLight.color.setHex(0xffb470);
+        sunLight.intensity = 1.85;
+        hemiLight.color.setHex(0xfdba74);
+        hemiLight.groundColor.setHex(0x2b2538);
+        hemiLight.intensity = 0.65;
+        rimLight.color.setHex(0x818cf8);
+        rimLight.intensity = 0.45;
+        waterMat.color.setHex(0x0d5c86);
+        renderer.toneMappingExposure = 1.04;
+      } else if (mode === 'night') {
+        skyHorizonColor.setHex(0x0f1b33);
+        fog.color.setHex(0x0d182e);
+        fog.density = 0.0026;
+        skyMat.uniforms.uTopColor.value.setHex(0x040814);
+        skyMat.uniforms.uMidColor.value.setHex(0x0c1934);
+        skyMat.uniforms.uHorizonColor.value.setHex(0x17284a);
+        skyMat.uniforms.uSunColor.value.setHex(0xcbd5e1);
+        sunDir.set(-64, 52, -48).normalize();
+        sunLight.position.set(-64, 52, -48);
+        sunLight.color.setHex(0x7aa2e3);
+        sunLight.intensity = 0.72;
+        hemiLight.color.setHex(0x3b5998);
+        hemiLight.groundColor.setHex(0x090e17);
+        hemiLight.intensity = 0.56;
+        rimLight.color.setHex(0x38bdf8);
+        rimLight.intensity = 0.38;
+        waterMat.color.setHex(0x072c48);
+        renderer.toneMappingExposure = 1.18;
+      } else {
+        skyHorizonColor.setHex(0xd7e7f4);
+        fog.color.setHex(0xd7e7f4);
+        fog.density = 0.0021;
+        skyMat.uniforms.uTopColor.value.setHex(0x3a76be);
+        skyMat.uniforms.uMidColor.value.setHex(0x8bc2ea);
+        skyMat.uniforms.uHorizonColor.value.setHex(0xd7e7f4);
+        skyMat.uniforms.uSunColor.value.setHex(0xfff4d6);
+        sunDir.set(72, 64, 52).normalize();
+        sunLight.position.set(72, 66, 52);
+        sunLight.color.setHex(0xfff0d4);
+        sunLight.intensity = 2.05;
+        hemiLight.color.setHex(0xa5d8ff);
+        hemiLight.groundColor.setHex(0x3b4f2b);
+        hemiLight.intensity = 0.78;
+        rimLight.color.setHex(0x93c5fd);
+        rimLight.intensity = 0.52;
+        waterMat.color.setHex(0x0b6fa4);
+        renderer.toneMappingExposure = 1.08;
+      }
+      skyMat.uniforms.uSunDir.value.copy(sunDir);
+    };
+
     const tick = () => {
       if (disposed) return;
       const now = performance.now();
       const dt = Math.min((now - lastTime) / 1000, 0.05);
       lastTime = now;
+
+      applyAtmosphereLighting(timeOfDayRef.current);
 
       if (pendingPointer) {
         const pp = pendingPointer;

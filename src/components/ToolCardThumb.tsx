@@ -151,6 +151,76 @@ export const ToolCardThumb: React.FC<ToolCardThumbProps> = ({ toolId, roadElevat
           <circle cx="32" cy="13" r="3" fill="#e0f2fe" opacity="0.85" />
         </svg>
       );
+    case 'solar_plant':
+      return (
+        <svg viewBox="0 0 64 44" className="w-14 h-10" aria-hidden="true">
+          <polygon points="8,28 32,18 56,28 32,38" fill="#64748b" />
+          <polygon points="16,22 28,15 36,19 24,26" fill="#1d4ed8" stroke="#93c5fd" strokeWidth="1" />
+          <polygon points="28,28 40,21 48,25 36,32" fill="#1e3a8a" stroke="#93c5fd" strokeWidth="1" />
+          <line x1="20" y1="20" x2="29" y2="24" stroke="#bae6fd" strokeWidth="0.9" />
+          <line x1="32" y1="26" x2="41" y2="30" stroke="#bae6fd" strokeWidth="0.9" />
+        </svg>
+      );
+    case 'recycling_center':
+      return (
+        <svg viewBox="0 0 64 44" className="w-14 h-10" aria-hidden="true">
+          <polygon points="10,27 32,18 54,27 32,36" fill="#94a3b8" />
+          <polygon points="15,19 32,12 46,18 29,25" fill="#15803d" stroke="#86efac" strokeWidth="1" />
+          <polygon points="15,19 29,25 29,31 15,25" fill="#64748b" />
+          <circle cx="38" cy="27" r="3" fill="#38bdf8" />
+          <circle cx="44" cy="24" r="3" fill="#facc15" />
+        </svg>
+      );
+    case 'sewage_plant':
+      return (
+        <svg viewBox="0 0 64 44" className="w-14 h-10" aria-hidden="true">
+          <polygon points="8,28 32,18 56,28 32,38" fill="#64748b" />
+          <ellipse cx="24" cy="25" rx="9" ry="5" fill="#0ea5e9" stroke="#e2e8f0" strokeWidth="1.4" />
+          <ellipse cx="40" cy="23" rx="7" ry="4" fill="#10b981" stroke="#cbd5e1" strokeWidth="1.2" />
+          <rect x="28" y="28" width="14" height="7" fill="#f8fafc" stroke="#38bdf8" strokeWidth="1" />
+        </svg>
+      );
+    case 'garbage_dump':
+      return (
+        <svg viewBox="0 0 64 44" className="w-14 h-10" aria-hidden="true">
+          <polygon points="8,28 32,18 56,28 32,38" fill="#475569" />
+          <rect x="16" y="18" width="22" height="12" fill="#94a3b8" stroke="#f97316" strokeWidth="1.2" />
+          <rect x="40" y="9" width="5" height="19" fill="#334155" />
+          <circle cx="42" cy="7" r="3" fill="#cbd5e1" opacity="0.65" />
+          <rect x="19" y="26" width="7" height="5" fill="#ef4444" />
+          <rect x="28" y="26" width="7" height="5" fill="#facc15" />
+        </svg>
+      );
+    case 'school':
+      return (
+        <svg viewBox="0 0 64 44" className="w-14 h-10" aria-hidden="true">
+          <polygon points="8,27 32,17 56,27 32,37" fill="#4ade80" opacity="0.45" stroke="#86efac" strokeWidth="1" />
+          <rect x="18" y="18" width="28" height="11" fill="#c2410c" />
+          <rect x="28" y="10" width="8" height="12" fill="#f8fafc" />
+          <polygon points="27,10 32,4 37,10" fill="#dc2626" />
+          <circle cx="32" cy="14" r="2" fill="#facc15" />
+        </svg>
+      );
+    case 'hospital':
+      return (
+        <svg viewBox="0 0 64 44" className="w-14 h-10" aria-hidden="true">
+          <polygon points="12,26 32,17 52,26 32,35" fill="#94a3b8" />
+          <rect x="19" y="13" width="26" height="16" rx="1.5" fill="#f8fafc" stroke="#cbd5e1" strokeWidth="1" />
+          <rect x="29" y="16" width="6" height="2" fill="#ef4444" />
+          <rect x="31" y="14" width="2" height="6" fill="#ef4444" />
+          <circle cx="40" cy="15" r="3" fill="#334155" />
+        </svg>
+      );
+    case 'bus_depot':
+      return (
+        <svg viewBox="0 0 64 44" className="w-14 h-10" aria-hidden="true">
+          <polygon points="8,27 32,17 56,27 32,37" fill="#334155" />
+          <rect x="16" y="15" width="24" height="10" rx="1.5" fill="#0d9488" stroke="#5eead4" strokeWidth="1" />
+          <rect x="24" y="23" width="18" height="8" rx="1.5" fill="#14b8a6" stroke="#f8fafc" strokeWidth="1" />
+          <circle cx="28" cy="31" r="2" fill="#0f172a" />
+          <circle cx="38" cy="31" r="2" fill="#0f172a" />
+        </svg>
+      );
     case 'police_station':
       return (
         <svg viewBox="0 0 64 44" className="w-14 h-10" aria-hidden="true">

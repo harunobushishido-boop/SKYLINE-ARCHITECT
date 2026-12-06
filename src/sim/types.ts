@@ -6,6 +6,7 @@ export const INITIAL_FUNDS = 50000;
 
 export type GameScreenState = 'title' | 'playing' | 'paused';
 export type InfoViewMode = 'normal' | 'utility' | 'traffic';
+export type TimeOfDayMode = 'day' | 'sunset' | 'night';
 export type SimSpeed = 0 | 1 | 2 | 3;
 export type RoadElevation = 0 | 1 | 2; // 0 = 0m ground, 1 = +5m ramp/wall, 2 = +10m elevated viaduct
 
@@ -21,12 +22,19 @@ export type ToolId =
   | 'water_pipe'
   | 'power_cable'
   | 'wind_turbine'
+  | 'solar_plant'
   | 'coal_plant'
   | 'water_tower'
+  | 'sewage_plant'
+  | 'garbage_dump'
+  | 'recycling_center'
   | 'park_small'
   | 'fountain_plaza'
+  | 'school'
+  | 'hospital'
   | 'police_station'
   | 'fire_station'
+  | 'bus_depot'
   | 'terrain_raise'
   | 'terrain_lower'
   | 'terrain_level'
@@ -43,12 +51,19 @@ export type StructureType =
   | 'commercial'
   | 'industrial'
   | 'wind_turbine'
+  | 'solar_plant'
   | 'coal_plant'
   | 'water_tower'
+  | 'sewage_plant'
+  | 'garbage_dump'
+  | 'recycling_center'
   | 'park_small'
   | 'fountain_plaza'
+  | 'school'
+  | 'hospital'
   | 'police_station'
-  | 'fire_station';
+  | 'fire_station'
+  | 'bus_depot';
 
 export interface ToolSpec {
   id: ToolId;
@@ -220,6 +235,22 @@ export const TOOL_SPECS: Record<ToolId, ToolSpec> = {
     pollutionRadius: 0,
     hotkey: '5',
   },
+  solar_plant: {
+    id: 'solar_plant',
+    category: 'utility',
+    name: '太陽光発電所',
+    shortDesc: '無公害クリーン発電 +95 MW',
+    cost: 850,
+    upkeep: 35,
+    powerOutput: 95,
+    powerUse: 0,
+    waterOutput: 0,
+    waterUse: 1,
+    landValueBoost: 3,
+    landValueRadius: 2,
+    pollution: 0,
+    pollutionRadius: 0,
+  },
   coal_plant: {
     id: 'coal_plant',
     category: 'utility',
@@ -241,7 +272,7 @@ export const TOOL_SPECS: Record<ToolId, ToolSpec> = {
     id: 'water_tower',
     category: 'utility',
     name: '給水塔',
-    shortDesc: '水道網へ給水 +90 kL',
+    shortDesc: '水道網へ給水 +90 kL (LvUP可)',
     cost: 500,
     upkeep: 25,
     powerOutput: 0,
@@ -253,6 +284,54 @@ export const TOOL_SPECS: Record<ToolId, ToolSpec> = {
     pollution: 0,
     pollutionRadius: 0,
     hotkey: '7',
+  },
+  sewage_plant: {
+    id: 'sewage_plant',
+    category: 'utility',
+    name: '下水処理場',
+    shortDesc: '汚水浄化・再生水 +75 kL (LvUP可)',
+    cost: 780,
+    upkeep: 36,
+    powerOutput: 0,
+    powerUse: 6,
+    waterOutput: 75,
+    waterUse: 0,
+    landValueBoost: 4,
+    landValueRadius: 3,
+    pollution: -18,
+    pollutionRadius: 4,
+  },
+  garbage_dump: {
+    id: 'garbage_dump',
+    category: 'utility',
+    name: 'ごみ処理場',
+    shortDesc: 'ごみ焼却処理 & 余熱発電 +24 MW (LvUP可)',
+    cost: 720,
+    upkeep: 35,
+    powerOutput: 24,
+    powerUse: 0,
+    waterOutput: 0,
+    waterUse: 4,
+    landValueBoost: -3,
+    landValueRadius: 2,
+    pollution: 12,
+    pollutionRadius: 2,
+  },
+  recycling_center: {
+    id: 'recycling_center',
+    category: 'utility',
+    name: 'リサイクル工場',
+    shortDesc: '周辺公害を強力浄化・環境改善',
+    cost: 650,
+    upkeep: 30,
+    powerOutput: 0,
+    powerUse: 6,
+    waterOutput: 0,
+    waterUse: 4,
+    landValueBoost: 6,
+    landValueRadius: 3,
+    pollution: -22,
+    pollutionRadius: 5,
   },
   park_small: {
     id: 'park_small',
@@ -288,6 +367,38 @@ export const TOOL_SPECS: Record<ToolId, ToolSpec> = {
     pollutionRadius: 2,
     hotkey: '9',
   },
+  school: {
+    id: 'school',
+    category: 'civic',
+    name: '市立学校',
+    shortDesc: '教育充実・周辺建物の成長速度UP',
+    cost: 700,
+    upkeep: 40,
+    powerOutput: 0,
+    powerUse: 5,
+    waterOutput: 0,
+    waterUse: 4,
+    landValueBoost: 24,
+    landValueRadius: 5,
+    pollution: 0,
+    pollutionRadius: 0,
+  },
+  hospital: {
+    id: 'hospital',
+    category: 'civic',
+    name: '総合病院',
+    shortDesc: '市民の健康・幸福度と地価を大幅UP',
+    cost: 1100,
+    upkeep: 65,
+    powerOutput: 0,
+    powerUse: 9,
+    waterOutput: 0,
+    waterUse: 8,
+    landValueBoost: 28,
+    landValueRadius: 6,
+    pollution: 0,
+    pollutionRadius: 0,
+  },
   police_station: {
     id: 'police_station',
     category: 'civic',
@@ -319,6 +430,22 @@ export const TOOL_SPECS: Record<ToolId, ToolSpec> = {
     landValueRadius: 5,
     pollution: 0,
     pollutionRadius: 0,
+  },
+  bus_depot: {
+    id: 'bus_depot',
+    category: 'road',
+    name: 'バス営業所',
+    shortDesc: '市バス運行で周囲の渋滞を35%緩和',
+    cost: 680,
+    upkeep: 38,
+    powerOutput: 0,
+    powerUse: 4,
+    waterOutput: 0,
+    waterUse: 3,
+    landValueBoost: 12,
+    landValueRadius: 4,
+    pollution: 2,
+    pollutionRadius: 2,
   },
   terrain_raise: {
     id: 'terrain_raise',
@@ -481,11 +608,25 @@ export interface CityMetrics {
   powerConsumed: number;
   waterProduced: number;
   waterConsumed: number;
+  wasteProduced: number;
+  wasteCapacity: number;
   dailyTaxIncome: number;
   dailyUpkeep: number;
   dailyNetIncome: number;
   congestedRoads: number;
   ruinedBuildings: number;
+}
+
+export interface TaxRates {
+  residential: number; // 5..18 (%)
+  commercial: number; // 5..18 (%)
+  industrial: number; // 5..18 (%)
+}
+
+export interface CityOrdinances {
+  freeTransit: boolean;
+  ecoConservation: boolean;
+  beautification: boolean;
 }
 
 export interface CityState {
@@ -495,6 +636,10 @@ export interface CityState {
   funds: number;
   grid: TileState[][]; // [z][x]
   unlockedSectors: boolean[][]; // [3][3] map sectors
+  taxRates: TaxRates;
+  ordinances: CityOrdinances;
+  loanBalance: number;
+  achievedMilestones: number[];
   rci: RCIDemand;
   metrics: CityMetrics;
   activeCarRoutes: CarRoute[];
@@ -505,6 +650,7 @@ export interface CityState {
 export interface TileInspectorInfo {
   x: number;
   z: number;
+  structure: StructureType;
   title: string;
   subtitle: string;
   categoryLabel: string;
@@ -528,6 +674,9 @@ export interface TileInspectorInfo {
   trafficLoad: number;
   congested: boolean;
   upgradeProgress: number;
+  upgradeCost: number | null;
+  upgradeBenefit: string | null;
+  performanceText: string | null;
   taxContribution: number;
   upkeepCost: number;
   environmentVerdict: string;

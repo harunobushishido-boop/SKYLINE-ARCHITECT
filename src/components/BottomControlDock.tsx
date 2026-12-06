@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
+  Bus,
   Cable,
   Car,
   ChevronDown,
@@ -12,8 +13,10 @@ import {
   Eye,
   Factory,
   Flame,
+  GraduationCap,
   Grid3X3,
   Hammer,
+  HeartPulse,
   Home,
   LayoutGrid,
   Maximize2,
@@ -21,12 +24,16 @@ import {
   MousePointer,
   Mountain,
   Pipette,
+  Recycle,
   Route,
   Shield,
   ShoppingBag,
   Sparkles,
+  Sun,
+  Trash2,
   Trees,
   Trophy,
+  Waves,
   Wind,
   X,
   Zap,
@@ -90,6 +97,7 @@ const TAB_ITEMS: Record<ToolCategory, SubPanelItem[]> = {
     { key: 'road_0', toolId: 'road', roadElevation: 0, label: '一般道路 (0m)', cost: 40, shortDesc: '地上道路・区画接続' },
     { key: 'road_1', toolId: 'road', roadElevation: 1, label: '立体スロープ (+5m)', cost: 55, shortDesc: '地上と高架橋を接続するスロープ' },
     { key: 'road_2', toolId: 'road', roadElevation: 2, label: '高架橋 (+10m)', cost: 75, shortDesc: '道路や川の上を跨ぐ立体交差ブリッジ' },
+    { key: 'bus_depot', toolId: 'bus_depot', label: TOOL_SPECS.bus_depot.name, cost: TOOL_SPECS.bus_depot.cost, shortDesc: TOOL_SPECS.bus_depot.shortDesc },
     { key: 'water_pipe', toolId: 'water_pipe', label: '水道管', cost: 10, shortDesc: TOOL_SPECS.water_pipe.shortDesc },
     { key: 'power_cable', toolId: 'power_cable', label: '地中送電線', cost: 10, shortDesc: TOOL_SPECS.power_cable.shortDesc },
   ],
@@ -100,14 +108,14 @@ const TAB_ITEMS: Record<ToolCategory, SubPanelItem[]> = {
     cost: TOOL_SPECS[id].cost,
     shortDesc: TOOL_SPECS[id].shortDesc,
   })),
-  utility: (['water_pipe', 'power_cable', 'wind_turbine', 'coal_plant', 'water_tower'] as ToolId[]).map((id) => ({
+  utility: (['water_pipe', 'power_cable', 'wind_turbine', 'solar_plant', 'coal_plant', 'water_tower', 'sewage_plant', 'garbage_dump', 'recycling_center'] as ToolId[]).map((id) => ({
     key: id,
     toolId: id,
     label: TOOL_SPECS[id].name,
     cost: TOOL_SPECS[id].cost,
     shortDesc: TOOL_SPECS[id].shortDesc,
   })),
-  civic: (['park_small', 'fountain_plaza', 'police_station', 'fire_station'] as ToolId[]).map((id) => ({
+  civic: (['park_small', 'fountain_plaza', 'school', 'hospital', 'police_station', 'fire_station'] as ToolId[]).map((id) => ({
     key: id,
     toolId: id,
     label: TOOL_SPECS[id].name,
@@ -143,12 +151,19 @@ const TOOL_ICON: Record<ToolId, React.FC<{ className?: string }>> = {
   water_pipe: Pipette,
   power_cable: Cable,
   wind_turbine: Wind,
+  solar_plant: Sun,
   coal_plant: Zap,
   water_tower: Droplets,
+  sewage_plant: Waves,
+  garbage_dump: Trash2,
+  recycling_center: Recycle,
   park_small: Trees,
   fountain_plaza: Sparkles,
+  school: GraduationCap,
+  hospital: HeartPulse,
   police_station: Shield,
   fire_station: Flame,
+  bus_depot: Bus,
   terrain_raise: ArrowUpFromLine,
   terrain_lower: ArrowDownToLine,
   terrain_level: Minus,
@@ -283,7 +298,7 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
         <div className="relative w-full px-3 pb-2 flex items-end justify-between gap-3 min-h-[1px]">
           {/* Left Floating Tool Options Box */}
           <div
-            className="pointer-events-auto hidden lg:flex flex-col gap-1.5 w-60 shrink-0 p-2.5 rounded-lg border shadow-2xl"
+            className="pointer-events-auto hidden lg:flex flex-col gap-1.5 w-56 shrink-0 p-2.5 rounded-lg border shadow-2xl"
             style={{
               backgroundColor: 'rgba(26, 33, 43, 0.95)',
               borderColor: 'rgba(71, 85, 105, 0.75)',
@@ -480,7 +495,7 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
                       }}
                       aria-pressed={selected}
                       title={item.shortDesc}
-                      className="w-28 py-1.5 px-1.5 rounded-md border flex flex-col items-center gap-1 transition-all cursor-pointer"
+                      className="w-[118px] py-1.5 px-1.5 rounded-md border flex flex-col items-center gap-1 transition-all cursor-pointer"
                       style={{
                         backgroundColor: selected ? 'rgba(14, 165, 233, 0.32)' : 'rgba(37, 46, 59, 0.92)',
                         borderColor: selected ? '#38bdf8' : 'rgba(71, 85, 105, 0.7)',
@@ -491,7 +506,7 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
                       <ToolCardThumb toolId={item.toolId} roadElevation={item.roadElevation} />
                       <div className="flex items-center gap-1 max-w-full">
                         <Icon className="w-3 h-3 shrink-0 text-sky-300" />
-                        <span className="text-[11px] font-bold leading-tight truncate text-slate-100">
+                        <span className="text-[10.5px] font-bold leading-tight truncate text-slate-100">
                           {item.label}
                         </span>
                       </div>
@@ -505,7 +520,7 @@ export const BottomControlDock: React.FC<BottomControlDockProps> = ({
             </div>
           )}
           </div>
-          <div className="hidden xl:block w-60 shrink-0" />
+          <div className="hidden 2xl:block w-56 shrink-0" />
         </div>
       )}
 

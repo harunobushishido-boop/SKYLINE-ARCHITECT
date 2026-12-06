@@ -237,6 +237,25 @@ export function createModelFactory(textures: ProceduralTextureCache): ModelFacto
       clearcoatRoughness: 0.12,
     }),
   );
+  const matBusBody = trackMat(
+    new THREE.MeshPhysicalMaterial({
+      color: 0x0d9488,
+      roughness: 0.24,
+      metalness: 0.28,
+      clearcoat: 0.9,
+      clearcoatRoughness: 0.1,
+    }),
+  );
+  const matSolarPanel = trackMat(
+    new THREE.MeshPhysicalMaterial({
+      color: 0x172554,
+      roughness: 0.18,
+      metalness: 0.55,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.08,
+    }),
+  );
+  const matEcoGreen = trackMat(new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.65, metalness: 0.06 }));
   const matBrakeIdle = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0x991b1b,
@@ -739,17 +758,33 @@ export function createModelFactory(textures: ProceduralTextureCache): ModelFacto
         ];
       }
     } else if (tile.structure === 'wind_turbine') {
-      addPart(group, geoBox, matConcrete, 2.25, 0.24, 2.25, 0, 0.14, 0);
-      addPart(group, geoCyl, matWhiteClean, 0.28, 4.85, 0.28, 0, 2.65, 0);
-      addPart(group, geoBox, matWhiteClean, 0.58, 0.52, 1.05, 0, 5.1, 0.1);
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      const padSize = lvl === 3 ? 2.8 : lvl === 2 ? 2.5 : 2.25;
+      const towerH = lvl === 3 ? 7.4 : lvl === 2 ? 6.05 : 4.85;
+      const towerR = lvl === 3 ? 0.36 : lvl === 2 ? 0.32 : 0.28;
+      const bladeLen = lvl === 3 ? 3.1 : lvl === 2 ? 2.6 : 2.15;
+      const nacelleY = towerH + 0.25;
+
+      addPart(group, geoBox, matConcrete, padSize, 0.24, padSize, 0, 0.14, 0);
+      addPart(group, geoCyl, matWhiteClean, towerR, towerH, towerR, 0, towerH / 2 + 0.22, 0);
+      addPart(group, geoBox, matWhiteClean, 0.58 + lvl * 0.08, 0.52 + lvl * 0.06, 1.05 + lvl * 0.14, 0, nacelleY, 0.1);
       addPart(group, geoBox, matDarkSteel, 0.55, 0.48, 0.45, 0.65, 0.4, 0.6);
+      if (lvl >= 2) {
+        addPart(group, geoCyl, matNeonCyan, towerR * 1.18, 0.22, towerR * 1.18, 0, towerH * 0.55, 0);
+        addPart(group, geoBox, matNeonCyan, 0.68, 0.12, 0.9, 0, nacelleY + 0.34, 0.1);
+      }
+      if (lvl >= 3) {
+        addPart(group, geoBox, matCopper, 0.62, 0.62, 0.62, -0.78, 0.48, 0.72);
+        const beacon = addPart(group, geoBox, matBeaconRed, 0.18, 0.18, 0.18, 0, nacelleY + 0.48, -0.2);
+        group.userData.beacon = beacon;
+      }
       const rotor = new THREE.Group();
-      rotor.position.set(0, 5.1, 0.68);
+      rotor.position.set(0, nacelleY, 0.68 + lvl * 0.08);
       for (let b = 0; b < 3; b++) {
         const blade = new THREE.Mesh(geoBox, matWhiteClean);
-        blade.scale.set(0.18, 2.15, 0.06);
+        blade.scale.set(0.18 + lvl * 0.02, bladeLen, 0.06);
         const angle = (b * Math.PI * 2) / 3;
-        blade.position.set(Math.sin(angle) * 1.02, Math.cos(angle) * 1.02, 0);
+        blade.position.set(Math.sin(angle) * (bladeLen * 0.47), Math.cos(angle) * (bladeLen * 0.47), 0);
         blade.rotation.z = -angle;
         blade.castShadow = true;
         blade.userData.origMaterial = matWhiteClean;
@@ -758,25 +793,92 @@ export function createModelFactory(textures: ProceduralTextureCache): ModelFacto
       group.add(rotor);
       group.userData.rotor = rotor;
     } else if (tile.structure === 'coal_plant') {
-      addPart(group, geoBox, matBrick, 2.05, 2.15, 2.65, -0.7, 1.24, 0.2);
-      addPart(group, geoCoolingTower, matConcrete, 1, 1, 1, 0.95, 0.12, -0.38);
-      addPart(group, geoCyl, matDarkSteel, 0.4, 4.8, 0.4, -1.1, 2.55, -1.0);
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      addPart(group, geoBox, matBrick, 2.05, 2.15 + (lvl - 1) * 0.45, 2.65, -0.7, 1.24 + (lvl - 1) * 0.22, 0.2);
+      addPart(group, geoCoolingTower, matConcrete, 1, 1 + (lvl - 1) * 0.12, 1, 0.95, 0.12, -0.38);
+      addPart(group, geoCyl, matDarkSteel, 0.4, 4.8 + (lvl - 1) * 0.55, 0.4, -1.1, 2.55 + (lvl - 1) * 0.28, -1.0);
       addPart(group, geoBox, matCopper, 0.72, 0.82, 0.72, 0.95, 0.62, 1.15);
-      group.userData.smokeEmitters = [
-        new THREE.Vector3(-1.1, 4.95, -1.0),
-        new THREE.Vector3(0.95, 3.68, -0.38),
+      const emitters = [
+        new THREE.Vector3(-1.1, 4.95 + (lvl - 1) * 0.55, -1.0),
+        new THREE.Vector3(0.95, 3.68 + (lvl - 1) * 0.35, -0.38),
       ];
+      if (lvl >= 2) {
+        addPart(group, geoCyl, matDarkSteel, 0.36, 5.1, 0.36, -0.35, 2.7, -1.05);
+        emitters.push(new THREE.Vector3(-0.35, 5.25, -1.05));
+      }
+      if (lvl >= 3) {
+        addPart(group, geoCoolingTower, matConcrete, 0.85, 0.95, 0.85, 0.95, 0.12, 0.82);
+        addPart(group, geoCyl, matSteel, 0.88, 0.65, 0.88, -0.7, 3.15, 0.2);
+        addPart(group, geoBox, matNeonCyan, 1.4, 0.14, 0.14, -0.7, 3.05, 1.54);
+      }
+      group.userData.smokeEmitters = emitters;
     } else if (tile.structure === 'water_tower') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      const legH = lvl === 3 ? 3.2 : lvl === 2 ? 2.9 : 2.65;
+      const tankScale = lvl === 3 ? 1.24 : lvl === 2 ? 1.12 : 1.0;
       for (const lx of [-0.66, 0.66]) {
         for (const lz of [-0.66, 0.66]) {
-          addPart(group, geoCyl, matDarkSteel, 0.14, 2.65, 0.14, lx, 1.44, lz);
+          addPart(group, geoCyl, matDarkSteel, 0.14, legH, 0.14, lx, legH / 2 + 0.12, lz);
         }
       }
-      addPart(group, geoCyl, matSteel, 1.94, 1.68, 1.94, 0, 3.4, 0);
-      addPart(group, geoCyl, matPoliceBlue, 2.02, 0.28, 2.02, 0, 3.45, 0);
-      addPart(group, geoConePine, matDarkSteel, 2.08, 0.85, 2.08, 0, 4.64, 0);
-      addPart(group, geoCyl, matSteel, 0.25, 2.65, 0.25, 0, 1.44, 0);
+      addPart(group, geoCyl, matSteel, 1.94 * tankScale, 1.68 * tankScale, 1.94 * tankScale, 0, legH + 0.78, 0);
+      addPart(group, geoCyl, matPoliceBlue, 2.02 * tankScale, 0.28, 2.02 * tankScale, 0, legH + 0.82, 0);
+      addPart(group, geoConePine, matDarkSteel, 2.08 * tankScale, 0.85, 2.08 * tankScale, 0, legH + 1.95, 0);
+      addPart(group, geoCyl, matSteel, 0.25, legH, 0.25, 0, legH / 2 + 0.12, 0);
+      if (lvl >= 2) {
+        addPart(group, geoBox, matWhiteClean, 1.5, 0.78, 1.2, 0, 0.5, 0);
+      }
+      if (lvl >= 3) {
+        addPart(group, geoCyl, matNeonCyan, 2.1 * tankScale, 0.14, 2.1 * tankScale, 0, legH + 1.4, 0);
+        addPart(group, geoBox, matSolarPanel, 1.2, 0.08, 0.75, 0, 0.94, 0);
+      }
+    } else if (tile.structure === 'sewage_plant') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      addPart(group, geoBox, matConcrete, 3.5, 0.2, 3.5, 0, 0.12, 0);
+      // Primary circular clarifier basin
+      addPart(group, geoCyl, matSteel, 1.38, 0.68, 1.38, -0.78, 0.52, -0.68);
+      addPart(group, geoCyl, matWater, 1.18, 0.7, 1.18, -0.78, 0.54, -0.68);
+      addPart(group, geoBox, matDarkSteel, 1.22, 0.1, 0.18, -0.78, 0.92, -0.68);
+      // Control & bio-filter house
+      addPart(group, geoBox, matWhiteClean, 1.55, 1.15 + (lvl - 1) * 0.25, 1.18, 0.72, 0.72 + (lvl - 1) * 0.12, 0.78);
+      addPart(group, geoBox, matPoliceBlue, 1.62, 0.16, 1.24, 0.72, 1.36 + (lvl - 1) * 0.25, 0.78);
+      addPart(group, geoCyl, matSteel, 0.22, 0.95, 0.22, -0.82, 0.6, 0.85);
+      if (lvl >= 2) {
+        // Secondary clarifier tank
+        addPart(group, geoCyl, matSteel, 1.28, 0.76, 1.28, 0.82, 0.56, -0.72);
+        addPart(group, geoCyl, matEcoGreen, 1.08, 0.78, 1.08, 0.82, 0.58, -0.72);
+        addPart(group, geoBox, matSteel, 1.6, 0.14, 0.24, 0, 0.98, -0.7);
+      }
+      if (lvl >= 3) {
+        // UV bio-reactor dome + glowing purification ring
+        addPart(group, geoCyl, matGlass, 1.05, 1.25, 1.05, -0.78, 0.84, 0.76);
+        addPart(group, geoCyl, matNeonCyan, 1.12, 0.14, 1.12, -0.78, 1.48, 0.76);
+      }
+    } else if (tile.structure === 'garbage_dump') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      addPart(group, geoBox, matDarkConcrete, 3.52, 0.18, 3.52, 0, 0.12, 0);
+      // Main sorting & thermal incineration hall
+      addPart(group, geoBox, matCorrugated, 2.25, 1.55 + (lvl - 1) * 0.35, 1.95, -0.35, 0.95 + (lvl - 1) * 0.17, -0.45);
+      addPart(group, geoBox, matCopper, 2.34, 0.2, 2.02, -0.35, 1.78 + (lvl - 1) * 0.35, -0.45);
+      // Waste hopper & crane containers
+      addPart(group, geoBox, matFireRed, 0.68, 0.56, 0.88, -0.92, 0.48, 0.98);
+      addPart(group, geoBox, matNeonAmber, 0.68, 0.56, 0.88, -0.08, 0.48, 0.98);
+      // Exhaust filter stack
+      const stackH = 3.2 + (lvl - 1) * 0.7;
+      addPart(group, geoCyl, matDarkSteel, 0.36, stackH, 0.36, 1.08, stackH / 2 + 0.18, -0.82);
+      const emitters = [new THREE.Vector3(1.08, stackH + 0.22, -0.82)];
+      if (lvl >= 2) {
+        addPart(group, geoBox, matSteel, 0.92, 1.15, 0.95, 1.05, 0.74, 0.72);
+        addPart(group, geoBox, matNeonAmber, 0.98, 0.14, 1.02, 1.05, 1.36, 0.72);
+      }
+      if (lvl >= 3) {
+        addPart(group, geoCyl, matDarkSteel, 0.32, stackH + 0.35, 0.32, 0.45, (stackH + 0.35) / 2 + 0.18, -1.02);
+        addPart(group, geoBox, matSolarPanel, 1.85, 0.08, 1.35, -0.35, 2.58, -0.45);
+        emitters.push(new THREE.Vector3(0.45, stackH + 0.56, -1.02));
+      }
+      group.userData.smokeEmitters = emitters;
     } else if (tile.structure === 'park_small') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
       addPart(group, geoBox, matParkLawn, 3.35, 0.18, 3.35, 0, 0.14, 0);
       addPart(group, geoBox, matConcrete, 0.68, 0.2, 3.35, 0, 0.14, 0);
       addTree(group, -0.98, -0.88, 1.0);
@@ -785,33 +887,136 @@ export function createModelFactory(textures: ProceduralTextureCache): ModelFacto
       addPart(group, geoBox, matTreeTrunk, 0.82, 0.22, 0.34, -0.58, 0.32, 0.92);
       addPart(group, geoBox, matLampWarm, 0.18, 0.22, 0.18, 0.42, 1.28, 0.15);
       addPart(group, geoCyl, matDarkSteel, 0.08, 1.12, 0.08, 0.42, 0.68, 0.15);
+      if (lvl >= 2) {
+        addTree(group, -1.05, 0.95, 0.88);
+        addPart(group, geoBox, matConcrete, 3.2, 0.19, 0.52, 0, 0.14, 0);
+      }
+      if (lvl >= 3) {
+        // Park gazebo pavilion
+        addPart(group, geoCyl, matWhiteClean, 0.92, 0.14, 0.92, 0, 0.28, 0);
+        addPart(group, geoCone4, matCopper, 1.12, 0.56, 1.12, 0, 1.38, 0);
+        addPart(group, geoCyl, matWhiteClean, 0.12, 0.88, 0.12, 0, 0.74, 0);
+      }
     } else if (tile.structure === 'fountain_plaza') {
-      addPart(group, geoCyl, matWhiteClean, 2.25, 0.28, 2.25, 0, 0.26, 0);
-      addPart(group, geoCyl, matWater, 1.88, 0.3, 1.88, 0, 0.29, 0);
-      addPart(group, geoCyl, matWhiteClean, 0.56, 0.92, 0.56, 0, 0.66, 0);
-      const jet = addPart(group, geoCyl, matWater, 0.26, 0.92, 0.26, 0, 1.38, 0);
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      addPart(group, geoCyl, matWhiteClean, 2.25 + (lvl - 1) * 0.22, 0.28, 2.25 + (lvl - 1) * 0.22, 0, 0.26, 0);
+      addPart(group, geoCyl, matWater, 1.88 + (lvl - 1) * 0.18, 0.3, 1.88 + (lvl - 1) * 0.18, 0, 0.29, 0);
+      addPart(group, geoCyl, matWhiteClean, 0.56, 0.92 + (lvl - 1) * 0.25, 0.56, 0, 0.66 + (lvl - 1) * 0.12, 0);
+      const jet = addPart(group, geoCyl, matWater, 0.26 + (lvl - 1) * 0.05, 0.92 + (lvl - 1) * 0.35, 0.26 + (lvl - 1) * 0.05, 0, 1.38 + (lvl - 1) * 0.25, 0);
       group.userData.fountainJet = jet;
       addTree(group, -1.35, -1.35, 0.78);
       addTree(group, 1.35, -1.35, 0.78);
       addTree(group, -1.35, 1.35, 0.78);
       addTree(group, 1.35, 1.35, 0.78);
+      if (lvl >= 2) {
+        addPart(group, geoCyl, matNeonCyan, 2.02, 0.08, 2.02, 0, 0.42, 0);
+      }
+      if (lvl >= 3) {
+        addPart(group, geoBox, matLampWarm, 0.18, 0.45, 0.18, -1.25, 0.55, 0);
+        addPart(group, geoBox, matLampWarm, 0.18, 0.45, 0.18, 1.25, 0.55, 0);
+      }
     } else if (tile.structure === 'police_station') {
-      addPart(group, geoBox, matWhiteClean, 2.95, 1.85, 2.55, 0, 1.12, 0);
-      addPart(group, geoBox, matPoliceBlue, 3.06, 0.36, 2.66, 0, 1.94, 0);
-      addPart(group, geoBox, matRoofGravel, 2.8, 0.08, 2.4, 0, 2.12, 0);
-      addPart(group, geoBox, matGlass, 1.85, 0.72, 0.1, 0, 1.08, 1.3);
-      const beacon = addPart(group, geoBox, matBeaconBlue, 0.44, 0.36, 0.44, 0, 2.3, 0.4);
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      const h = 1.85 + (lvl - 1) * 0.75;
+      addPart(group, geoBox, matWhiteClean, 2.95, h, 2.55, 0, h / 2 + 0.18, 0);
+      addPart(group, geoBox, matPoliceBlue, 3.06, 0.36, 2.66, 0, h + 0.12, 0);
+      addPart(group, geoBox, matRoofGravel, 2.8, 0.08, 2.4, 0, h + 0.3, 0);
+      addPart(group, geoBox, matGlass, 1.85, 0.72 + (lvl - 1) * 0.45, 0.1, 0, 1.08 + (lvl - 1) * 0.25, 1.3);
+      const beacon = addPart(group, geoBox, matBeaconBlue, 0.44, 0.36, 0.44, 0, h + 0.48, 0.4);
       group.userData.beacon = beacon;
-      addPart(group, geoCyl, matSteel, 0.08, 1.05, 0.08, -0.82, 2.55, -0.5);
+      addPart(group, geoCyl, matSteel, 0.08, 1.05 + (lvl - 1) * 0.5, 0.08, -0.82, h + 0.75, -0.5);
     } else if (tile.structure === 'fire_station') {
-      addPart(group, geoBox, matBrick, 2.88, 1.8, 2.48, 0, 1.1, 0);
-      addPart(group, geoBox, matFireRed, 3.0, 0.32, 2.6, 0, 2.04, 0);
-      addPart(group, geoBox, matRoofGravel, 2.74, 0.08, 2.34, 0, 2.2, 0);
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      const h = 1.8 + (lvl - 1) * 0.55;
+      addPart(group, geoBox, matBrick, 2.88, h, 2.48, 0, h / 2 + 0.18, 0);
+      addPart(group, geoBox, matFireRed, 3.0, 0.32, 2.6, 0, h + 0.22, 0);
+      addPart(group, geoBox, matRoofGravel, 2.74, 0.08, 2.34, 0, h + 0.38, 0);
       addPart(group, geoBox, matFireRed, 0.92, 1.12, 0.12, -0.65, 0.75, 1.26);
       addPart(group, geoBox, matFireRed, 0.92, 1.12, 0.12, 0.65, 0.75, 1.26);
-      addPart(group, geoBox, matBrick, 0.88, 3.25, 0.88, -0.95, 1.82, -0.75);
-      const beacon = addPart(group, geoBox, matBeaconRed, 0.4, 0.32, 0.4, -0.95, 3.6, -0.75);
+      const towerH = 3.25 + (lvl - 1) * 0.8;
+      addPart(group, geoBox, matBrick, 0.88, towerH, 0.88, -0.95, towerH / 2 + 0.18, -0.75);
+      const beacon = addPart(group, geoBox, matBeaconRed, 0.4, 0.32, 0.4, -0.95, towerH + 0.34, -0.75);
       group.userData.beacon = beacon;
+    } else if (tile.structure === 'solar_plant') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      addPart(group, geoBox, matConcrete, 3.45, 0.18, 3.45, 0, 0.12, 0);
+      const rows = lvl >= 2 ? [-1.05, 0, 1.05] : [-0.95, 0.15];
+      for (const rz of rows) {
+        for (const rx of [-1.02, 0, 1.02]) {
+          addPart(group, geoCyl, matDarkSteel, 0.1, 0.45, 0.1, rx, 0.38, rz);
+          const panel = addPart(group, geoBox, matSolarPanel, 0.88, 0.08, 0.86, rx, 0.62, rz);
+          panel.rotation.x = 0.42;
+        }
+      }
+      addPart(group, geoBox, matSteel, 1.35, 0.72 + (lvl - 1) * 0.25, 0.62, -0.75, 0.54 + (lvl - 1) * 0.12, 1.15);
+      addPart(group, geoBox, matNeonCyan, 0.28 + (lvl - 1) * 0.18, 0.24, 0.14, 0.1, 0.56, 1.15);
+      addPart(group, geoBox, matCopper, 0.62, 0.54, 0.54, 0.95, 0.45, 1.15);
+      if (lvl >= 3) {
+        // Upper solar canopy & glowing central inverter tower
+        addPart(group, geoBox, matSolarPanel, 2.8, 0.1, 1.4, 0, 1.65, -0.45);
+        addPart(group, geoCyl, matSteel, 0.12, 1.5, 0.12, -1.1, 0.9, -0.45);
+        addPart(group, geoCyl, matSteel, 0.12, 1.5, 0.12, 1.1, 0.9, -0.45);
+        addPart(group, geoCyl, matNeonCyan, 0.42, 1.25, 0.42, 0.95, 0.82, 1.1);
+      }
+    } else if (tile.structure === 'recycling_center') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      addPart(group, geoBox, matConcrete, 3.45, 0.18, 3.45, 0, 0.12, 0);
+      addPart(group, geoBox, matCorrugated, 2.35 + (lvl - 1) * 0.28, 1.55 + (lvl - 1) * 0.35, 1.85, -0.25, 0.95 + (lvl - 1) * 0.17, -0.45);
+      addPart(group, geoBox, matEcoGreen, 2.48 + (lvl - 1) * 0.28, 0.2, 1.98, -0.25, 1.78 + (lvl - 1) * 0.35, -0.45);
+      addPart(group, geoBox, matSolarPanel, 1.8 + (lvl - 1) * 0.3, 0.08, 0.9, -0.25, 1.92 + (lvl - 1) * 0.35, -0.45);
+      addPart(group, geoCyl, matPoliceBlue, 0.54, 0.82, 0.54, -0.95, 0.58, 1.05);
+      addPart(group, geoCyl, matEcoGreen, 0.54, 0.82, 0.54, 0.0, 0.58, 1.05);
+      addPart(group, geoCyl, matNeonAmber, 0.54, 0.82, 0.54, 0.95, 0.58, 1.05);
+      if (lvl >= 3) {
+        addPart(group, geoCyl, matNeonCyan, 0.65, 1.25, 0.65, 1.15, 0.82, -0.5);
+      }
+    } else if (tile.structure === 'school') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      addPart(group, geoBox, matParkLawn, 3.45, 0.16, 3.45, 0, 0.11, 0);
+      const bh = 1.45 + (lvl - 1) * 0.45;
+      addPart(group, geoBox, matBrick, 2.95, bh, 1.15, 0, bh / 2 + 0.18, -0.75);
+      addPart(group, geoBox, matBrick, 0.95, bh - 0.1, 1.55, -1.0, (bh - 0.1) / 2 + 0.18, 0.35);
+      addPart(group, geoBox, matBrick, 0.95, bh - 0.1, 1.55, 1.0, (bh - 0.1) / 2 + 0.18, 0.35);
+      addPart(group, geoBox, matRoofGravel, 3.05, 0.12, 1.25, 0, bh + 0.22, -0.75);
+      // Central clock & bell tower
+      const spireH = 2.45 + (lvl - 1) * 0.55;
+      addPart(group, geoBox, matWhiteClean, 0.82, spireH, 0.82, 0, spireH / 2 + 0.18, -0.65);
+      addPart(group, geoCone4, matFireRed, 1.05, 0.72, 1.05, 0, spireH + 0.5, -0.65);
+      addPart(group, geoBox, matLampWarm, 0.38, 0.38, 0.08, 0, spireH - 0.15, -0.22);
+      addTree(group, -1.25, 1.32, 0.68);
+      addTree(group, 1.25, 1.32, 0.68);
+    } else if (tile.structure === 'hospital') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      addPart(group, geoBox, matConcrete, 3.5, 0.2, 3.5, 0, 0.13, 0);
+      const h = 2.6 + (lvl - 1) * 1.15;
+      addPart(group, geoBox, matWhiteClean, 3.05, h, 1.65, 0, h / 2 + 0.2, -0.35);
+      addPart(group, geoBox, matGlass, 1.65, h - 0.5, 1.25, 0, (h - 0.5) / 2 + 0.2, 0.72);
+      addPart(group, geoBox, matRoofGravel, 2.92, 0.1, 1.52, 0, h + 0.24, -0.35);
+      // Red cross signage & rooftop helipad
+      addPart(group, geoBox, matFireRed, 0.66, 0.18, 0.1, 0, h - 0.35, 1.36);
+      addPart(group, geoBox, matFireRed, 0.18, 0.66, 0.1, 0, h - 0.35, 1.36);
+      addPart(group, geoCyl, matDarkSteel, 1.15, 0.12, 1.15, 0.85, h + 0.34, -0.35);
+      addPart(group, geoBox, matLampWarm, 0.45, 0.06, 0.12, 0.85, h + 0.42, -0.35);
+      const beacon = addPart(group, geoBox, matBeaconRed, 0.24, 0.24, 0.24, -1.1, h + 0.44, -0.35);
+      group.userData.beacon = beacon;
+    } else if (tile.structure === 'bus_depot') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      addPart(group, geoBox, matDarkConcrete, 3.45, 0.18, 3.45, 0, 0.12, 0);
+      addPart(group, geoBox, matBusBody, 2.75, 1.25 + (lvl - 1) * 0.3, 1.35, 0, 0.82 + (lvl - 1) * 0.15, -0.65);
+      addPart(group, geoBox, matGlass, 2.85, 0.16, 1.85, 0, 1.48 + (lvl - 1) * 0.3, -0.2);
+      addPart(group, geoCyl, matSteel, 0.14, 1.3 + (lvl - 1) * 0.3, 0.14, -1.15, 0.82 + (lvl - 1) * 0.15, 0.65);
+      addPart(group, geoCyl, matSteel, 0.14, 1.3 + (lvl - 1) * 0.3, 0.14, 1.15, 0.82 + (lvl - 1) * 0.15, 0.65);
+      // Parked city bus(es) in front bays
+      addPart(group, geoBox, matBusBody, 0.58, 0.42, 1.35, -0.55, 0.46, 0.85);
+      addPart(group, geoBox, matWhiteClean, 0.56, 0.16, 1.3, -0.55, 0.72, 0.85);
+      if (lvl >= 2) {
+        addPart(group, geoBox, matBusBody, 0.58, 0.42, 1.35, 0.45, 0.46, 0.85);
+        addPart(group, geoBox, matWhiteClean, 0.56, 0.16, 1.3, 0.45, 0.72, 0.85);
+      }
+      if (lvl >= 3) {
+        addPart(group, geoBox, matSolarPanel, 2.4, 0.08, 1.2, 0, 2.2, -0.65);
+      }
+      addPart(group, geoBox, matNeonCyan, 0.34, 0.24, 0.12, 0.95, 1.66 + (lvl - 1) * 0.3, 0.45);
     }
 
     return group;
@@ -819,8 +1024,31 @@ export function createModelFactory(textures: ProceduralTextureCache): ModelFacto
 
   const createCarMesh = (colorIndex: number): THREE.Group => {
     const car = new THREE.Group();
-    const isDeliveryVan = colorIndex % 5 === 4;
-    const bodyMat = isDeliveryVan ? vanBodyMat : carBodyMats[colorIndex % carBodyMats.length];
+    const isCityBus = colorIndex === 6;
+    const isDeliveryVan = !isCityBus && colorIndex % 5 === 4;
+    const bodyMat = isCityBus ? matBusBody : isDeliveryVan ? vanBodyMat : carBodyMats[colorIndex % carBodyMats.length];
+
+    if (isCityBus) {
+      // Municipal City Bus (longer body, panoramic windows, cream roof)
+      addPart(car, geoBox, matDarkSteel, 0.54, 0.14, 1.38, 0, 0.14, 0);
+      addPart(car, geoBox, bodyMat, 0.56, 0.34, 1.34, 0, 0.36, 0);
+      addPart(car, geoBox, matWindshield, 0.52, 0.2, 1.22, 0, 0.56, 0);
+      addPart(car, geoBox, matWhiteClean, 0.54, 0.08, 1.3, 0, 0.7, 0);
+      addPart(car, geoBox, matHeadlight, 0.1, 0.06, 0.04, -0.18, 0.24, 0.68);
+      addPart(car, geoBox, matHeadlight, 0.1, 0.06, 0.04, 0.18, 0.24, 0.68);
+      const brakeL = addPart(car, geoBox, matBrakeIdle, 0.12, 0.08, 0.04, -0.18, 0.26, -0.68);
+      const brakeR = addPart(car, geoBox, matBrakeIdle, 0.12, 0.08, 0.04, 0.18, 0.26, -0.68);
+      car.userData.brakeMeshes = [brakeL, brakeR];
+      car.userData.brakeIdleMat = matBrakeIdle;
+      car.userData.brakeGlowMat = matBrakeGlow;
+      for (const wx of [-0.27, 0.27]) {
+        for (const wz of [-0.42, 0.42]) {
+          const w = addPart(car, geoCyl, matTire, 0.18, 0.09, 0.18, wx, 0.09, wz);
+          w.rotation.z = Math.PI / 2;
+        }
+      }
+      return car;
+    }
 
     if (isDeliveryVan) {
       // Urban delivery box van / service truck
