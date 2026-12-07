@@ -1,9 +1,30 @@
 import * as THREE from 'three';
+import { CABLE_SPAN } from '../sim/constants';
 import { GRID_SIZE, TILE_SIZE, TileState } from '../sim/types';
 import { WATER_LEVEL, gridToWorldCenter, inBounds, isWaterTile } from '../sim/engine';
 
 const HALF_TILE = TILE_SIZE / 2; // 2.0
 const BRIDGE_DATUM_Y = 2.48;
+
+function computeContiguousBridgeSpanLength(
+  grid: TileState[][],
+  x: number,
+  z: number,
+  dx: number,
+  dz: number,
+): number {
+  const isBridgeTile = (tx: number, tz: number) => {
+    if (!inBounds(tx, tz)) return false;
+    const t = grid[tz][tx];
+    return Boolean(t.elevatedRoad && (t.elevatedRoad.elevation === 2 || isWaterTile(t)));
+  };
+  if (!isBridgeTile(x, z)) return 0;
+  let neg = 0;
+  while (isBridgeTile(x - dx * (neg + 1), z - dz * (neg + 1))) neg++;
+  let pos = 0;
+  while (isBridgeTile(x + dx * (pos + 1), z + dz * (pos + 1))) pos++;
+  return neg + 1 + pos;
+}
 
 const DIRS_4 = [
   { dx: 0, dz: -1 }, // 0: North
@@ -469,6 +490,7 @@ export interface ElevatedMaterials {
   matDarkConcrete: THREE.Material;
   matSteel: THREE.Material;
   matPylonWhite: THREE.Material;
+  matLightUp?: THREE.Material;
 }
 
 /**
@@ -539,6 +561,13 @@ export function buildElevatedRoadGroup(
     const barrierR = trackDynamicGeo(buildCurvedRibGeometry(rightSamples, dirX, dirZ, 0.14, 0.2, 0.25, -0.14, 1));
     registerMesh(new THREE.Mesh(barrierL, mats.matConcrete), mats.matConcrete, false);
     registerMesh(new THREE.Mesh(barrierR, mats.matConcrete), mats.matConcrete, false);
+
+    if (tile.isBridgeLightUp && mats.matLightUp) {
+      const ledL = trackDynamicGeo(buildCurvedRibGeometry(leftSamples, dirX, dirZ, 0.1, 0.1, 0.33, 0.26, 1));
+      const ledR = trackDynamicGeo(buildCurvedRibGeometry(rightSamples, dirX, dirZ, 0.1, 0.1, 0.33, 0.26, 1));
+      registerMesh(new THREE.Mesh(ledL, mats.matLightUp), mats.matLightUp, false);
+      registerMesh(new THREE.Mesh(ledR, mats.matLightUp), mats.matLightUp, false);
+    }
 
     // 4. Solid concrete ramp abutment wall wherever deck is low to the earth (< 0.95m clearance)
     let minClearance = Infinity;
@@ -696,28 +725,50 @@ export function buildElevatedRoadGroup(
       }
     }
 
-    // Landmark Cable-Stayed Bridge Pylons on straight elevation-2 river spans
+    // Landmark Cable-Stayed Bridge Pylons whenever contiguous bridge span length >= CABLE_SPAN (3)
     const spanAxisDx = straightEW ? 1 : 0;
     const spanAxisDz = straightNS ? 1 : 0;
-    const adjNegWater =
-      inBounds(x - spanAxisDx, z - spanAxisDz) && isWaterTile(grid[z - spanAxisDz][x - spanAxisDx]);
-    const adjPosWater =
-      inBounds(x + spanAxisDx, z + spanAxisDz) && isWaterTile(grid[z + spanAxisDz][x + spanAxisDx]);
+    const spanLen =
+      straightEW || straightNS ? computeContiguousBridgeSpanLength(grid, x, z, spanAxisDx, spanAxisDz) : 0;
+    const prevIsBridge =
+      inBounds(x - spanAxisDx, z - spanAxisDz) &&
+      Boolean(
+        grid[z - spanAxisDz][x - spanAxisDx].elevatedRoad &&
+          (grid[z - spanAxisDz][x - spanAxisDz].elevatedRoad!.elevation === 2 ||
+            isWaterTile(grid[z - spanAxisDz][x - spanAxisDz])),
+      );
+    const nextIsBridge =
+      inBounds(x + spanAxisDx, z + spanAxisDz) &&
+      Boolean(
+        grid[z + spanAxisDz][x + spanAxisDx].elevatedRoad &&
+          (grid[z + spanAxisDz][x + spanAxisDz].elevatedRoad!.elevation === 2 ||
+            isWaterTile(grid[z + spanAxisDz][x + spanAxisDz])),
+      );
+    const axisCoord = straightEW ? x : z;
     if (
       elev.elevation === 2 &&
-      isWaterTile(tile) &&
       (straightEW || straightNS) &&
-      ((x + z) % 2 === 0 || (!adjNegWater && !adjPosWater))
+      spanLen >= CABLE_SPAN &&
+      ((prevIsBridge && nextIsBridge && axisCoord % 2 === 0) ||
+        (isWaterTile(tile) && (axisCoord % 2 === 0 || (!prevIsBridge && !nextIsBridge))))
     ) {
-      const pylonH = 3.15;
+      const pylonH = 3.25;
       const pylonTopY = centerLocalY + pylonH;
       const lateralOffsets = straightEW ? [[0, -1.24], [0, 1.24]] : [[-1.24, 0], [1.24, 0]];
+      const cableMat = tile.isBridgeLightUp && mats.matLightUp ? mats.matLightUp : mats.matSteel;
 
       for (const [ox, oz] of lateralOffsets) {
         const mast = new THREE.Mesh(geoBox, mats.matPylonWhite);
         mast.scale.set(0.2, pylonH + 0.4, 0.2);
         mast.position.set(ox, centerLocalY + pylonH * 0.5 - 0.1, oz);
         registerMesh(mast, mats.matPylonWhite, false);
+
+        if (tile.isBridgeLightUp && mats.matLightUp) {
+          const beaconCap = new THREE.Mesh(geoBox, mats.matLightUp);
+          beaconCap.scale.set(0.24, 0.26, 0.24);
+          beaconCap.position.set(ox, pylonTopY + 0.16, oz);
+          registerMesh(beaconCap, mats.matLightUp, false);
+        }
 
         // Diagonal steel stay cables anchoring fore & aft along the deck shoulders
         for (const spanSign of [-1, 1]) {
@@ -733,12 +784,12 @@ export function buildElevatedRoadGroup(
             const dz = az - sz;
             const len = Math.hypot(dx, dy, dz);
 
-            const cable = new THREE.Mesh(geoCyl, mats.matSteel);
+            const cable = new THREE.Mesh(geoCyl, cableMat);
             cable.scale.set(0.032, len, 0.032);
             cable.position.set((sx + ax) * 0.5, (sy + ey) * 0.5, (sz + az) * 0.5);
             const dirVec = new THREE.Vector3(dx, dy, dz).normalize();
             cable.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dirVec);
-            registerMesh(cable, mats.matSteel, false);
+            registerMesh(cable, cableMat, false);
           }
         }
       }

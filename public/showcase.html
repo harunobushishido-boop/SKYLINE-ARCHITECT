@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Skyline Architect — 9:16 実プレイ公式紹介映像 (YouTube Shorts対応)</title>
+  <meta name="description" content="3D都市開発シミュレーション Skyline Architect の実際の3Dプレイ映像（9:16縦型 · 運河水上バス・地下鉄・2×1建物合体・斜張橋ライトアップ・花火＆動画DL対応）。" />
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: radial-gradient(circle at 50% 10%, #0f1c36 0%, #050a14 75%);
+      color: #f8fafc;
+      font-family: "Hiragino Kaku Gothic ProN", "Yu Gothic", system-ui, -apple-system, sans-serif;
+    }
+    iframe#showcase-frame {
+      display: block;
+      width: 100%;
+      height: 100%;
+      border: 0;
+    }
+  </style>
+</head>
+<body>
+  <iframe id="showcase-frame" allow="autoplay" title="Skyline Architect 9:16 実プレイ紹介映像"></iframe>
+  <script>
+    (function () {
+      var frame = document.getElementById('showcase-frame');
+      var isFile = window.location.protocol === 'file:';
+      frame.src = isFile
+        ? 'https://ais-pre-kndykid4fid3gpew6n6qf6-604005239083.asia-northeast1.run.app/?showcase=1&embedded=1'
+        : './index.html?showcase=1&embedded=1';
+    })();
+  </script>
+</body>
+</html>

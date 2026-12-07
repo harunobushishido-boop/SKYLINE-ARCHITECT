@@ -15,6 +15,8 @@ export interface ProceduralTextureCache {
   waterBump: THREE.CanvasTexture;
   powerWarnMap: THREE.CanvasTexture;
   waterWarnMap: THREE.CanvasTexture;
+  wasteWarnMap: THREE.CanvasTexture;
+  angryWarnMap: THREE.CanvasTexture;
   dispose: () => void;
 }
 
@@ -541,6 +543,8 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
 
   const powerWarnMap = makeWarningSprite('⚡', '#dc2626', '#fef08a');
   const waterWarnMap = makeWarningSprite('💧', '#0284c7', '#bae6fd');
+  const wasteWarnMap = makeWarningSprite('🗑️', '#d97706', '#fde68a');
+  const angryWarnMap = makeWarningSprite('😡', '#be123c', '#fecdd3');
 
   // 11. Seamless Elevated Expressway / Ramp Deck Texture (U = across width, V = along direction)
   const elevCanvas = document.createElement('canvas');
@@ -586,6 +590,8 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     waterBump,
     powerWarnMap,
     waterWarnMap,
+    wasteWarnMap,
+    angryWarnMap,
     dispose: () => {
       for (const tex of created) tex.dispose();
     },

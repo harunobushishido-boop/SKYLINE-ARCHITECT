@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Car, Eye, Info, Zap } from 'lucide-react';
+import { Car, Eye, Info, Layers, Zap } from 'lucide-react';
 import { InfoViewMode } from '../sim/types';
 
 interface InfoViewSwitcherProps {
@@ -11,6 +11,7 @@ const VIEWS: Array<{ id: InfoViewMode; label: string; icon: React.FC<{ className
   { id: 'normal', label: '通常ビュー', icon: Eye },
   { id: 'utility', label: '電力・水道ビュー', icon: Zap },
   { id: 'traffic', label: '渋滞・地価ビュー', icon: Car },
+  { id: 'underground', label: '地下ビュー (地下鉄)', icon: Layers },
 ];
 
 export const InfoViewSwitcher: React.FC<InfoViewSwitcherProps> = ({ mode, onChangeMode }) => {
@@ -29,7 +30,7 @@ export const InfoViewSwitcher: React.FC<InfoViewSwitcherProps> = ({ mode, onChan
           aria-expanded={open}
           aria-label="情報ビュー切り替え"
           title="情報ビューを開く"
-          className="w-8 h-8 rounded-md border shadow-lg flex items-center justify-center hover:brightness-110 transition cursor-pointer"
+          className="w-10 h-10 sm:w-8 sm:h-8 rounded-md border shadow-lg flex items-center justify-center hover:brightness-110 transition cursor-pointer"
           style={{
             backgroundColor: open || mode !== 'normal' ? '#0284c7' : 'rgba(14, 116, 174, 0.92)',
             borderColor: '#7dd3fc',

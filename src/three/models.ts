@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { InfoViewMode, StructureType, TILE_SIZE, TileState } from '../sim/types';
+import { InfoViewMode, StructureType, TILE_SIZE, TileState, ToolId } from '../sim/types';
 import { WATER_LEVEL, gridToWorldCenter } from '../sim/engine';
 import { ProceduralTextureCache } from './textures';
 import {
@@ -8,6 +8,13 @@ import {
   sampleSmoothTerrainHeight,
 } from './roadGeometry';
 
+export interface TileMeshExtras {
+  canalMask?: number;
+  subwayMask?: number;
+  weddingActive?: boolean;
+  queueCount?: number;
+}
+
 export interface ModelFactory {
   createTileMeshGroup: (
     tile: TileState,
@@ -15,12 +22,28 @@ export interface ModelFactory {
     cableMask: number,
     grid: TileState[][],
     elevDeckY: Float32Array,
+    extras?: TileMeshExtras,
   ) => THREE.Group;
   disposeGroupGeometries: (group: THREE.Group) => void;
   createCarMesh: (colorIndex: number) => THREE.Group;
-  createGhostMesh: (structure: StructureType | 'zone_residential' | 'zone_commercial' | 'zone_industrial' | 'bulldoze' | 'dezone') => THREE.Group;
-  createWarningSprites: (hasPowerIssue: boolean, hasWaterIssue: boolean) => THREE.Group;
-  applyVisualMode: (group: THREE.Group, tile: TileState, mode: InfoViewMode, showConduits?: boolean) => void;
+  createTrainMesh: (carCount: number, colorIndex: number, colorHexOverride?: number) => THREE.Group;
+  createWaterbusMesh: () => THREE.Group;
+  createAirplaneMesh: () => THREE.Group;
+  createHelicopterMesh: () => THREE.Group;
+  createGhostMesh: (structure: ToolId | StructureType) => THREE.Group;
+  createWarningSprites: (
+    hasPowerIssue: boolean,
+    hasWaterIssue: boolean,
+    hasWasteIssue?: boolean,
+    hasDissatIssue?: boolean,
+  ) => THREE.Group;
+  applyVisualMode: (
+    group: THREE.Group,
+    tile: TileState,
+    mode: InfoViewMode,
+    showConduits?: boolean,
+    showSubway?: boolean,
+  ) => void;
   dispose: () => void;
 }
 
@@ -256,6 +279,24 @@ export function createModelFactory(textures: ProceduralTextureCache): ModelFacto
     }),
   );
   const matEcoGreen = trackMat(new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.65, metalness: 0.06 }));
+  const matGold = trackMat(new THREE.MeshStandardMaterial({ color: 0xfbbf24, roughness: 0.25, metalness: 0.78 }));
+  const matBallast = trackMat(new THREE.MeshStandardMaterial({ color: 0x57534e, roughness: 0.94, metalness: 0.04 }));
+  const matRailSteel = trackMat(new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.28, metalness: 0.85 }));
+  const matSleeperWood = trackMat(new THREE.MeshStandardMaterial({ color: 0x452b18, roughness: 0.9, metalness: 0.02 }));
+  const matFlowerPink = trackMat(new THREE.MeshStandardMaterial({ color: 0xf43f5e, roughness: 0.7 }));
+  const matFlowerYellow = trackMat(new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.7 }));
+  const matFlowerBlue = trackMat(new THREE.MeshStandardMaterial({ color: 0x60a5fa, roughness: 0.7 }));
+  const trainLiveryMats = [0x0284c7, 0x059669, 0xdc2626].map((c) =>
+    trackMat(
+      new THREE.MeshPhysicalMaterial({
+        color: c,
+        roughness: 0.2,
+        metalness: 0.32,
+        clearcoat: 0.95,
+        clearcoatRoughness: 0.08,
+      }),
+    ),
+  );
   const matBrakeIdle = trackMat(
     new THREE.MeshStandardMaterial({
       color: 0x991b1b,
@@ -304,6 +345,50 @@ export function createModelFactory(textures: ProceduralTextureCache): ModelFacto
       depthTest: false,
       transparent: true,
       opacity: 0.85,
+    }),
+  );
+  const matSubwayTube = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0x22d3ee,
+      depthTest: false,
+      transparent: true,
+      opacity: 0.94,
+    }),
+  );
+  const matSubwayHub = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      depthTest: false,
+      transparent: true,
+      opacity: 0.96,
+    }),
+  );
+  const matBridgeLightUp = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xfef3c7,
+      emissive: 0xfbbf24,
+      emissiveIntensity: 1.65,
+      roughness: 0.2,
+    }),
+  );
+  const matWoodDeck = trackMat(new THREE.MeshStandardMaterial({ color: 0x9c6b3f, roughness: 0.82, metalness: 0.02 }));
+  const matCanalStone = trackMat(new THREE.MeshStandardMaterial({ color: 0xc4ccd6, roughness: 0.8, metalness: 0.04 }));
+  const matLightBeam = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0xfef08a,
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  );
+  const matSurfaceXray = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x94a3b8,
+      transparent: true,
+      opacity: 0.22,
+      depthWrite: false,
+      roughness: 0.7,
     }),
   );
 
@@ -410,6 +495,8 @@ export function createModelFactory(textures: ProceduralTextureCache): ModelFacto
   const geoCone4 = trackGeo(new THREE.ConeGeometry(0.75, 1, 4));
   geoCone4.rotateY(Math.PI / 4);
   const geoConePine = trackGeo(new THREE.ConeGeometry(0.55, 1, 9));
+  const geoTorusRing = trackGeo(new THREE.TorusGeometry(1, 0.055, 8, 28));
+  const geoConicalRoof = trackGeo(new THREE.ConeGeometry(0.56, 1, 16));
 
   // Hyperboloid Cooling Tower profile (LatheGeometry)
   const coolingPts: THREE.Vector2[] = [];
@@ -492,12 +579,127 @@ export function createModelFactory(textures: ProceduralTextureCache): ModelFacto
     }
   };
 
+  const addRailTrackMesh = (
+    group: THREE.Group,
+    tile: TileState,
+    tileBaseY: number,
+  ) => {
+    const mask = tile.railMask || 0;
+    const isWater = tile.terrainHeight <= WATER_LEVEL;
+    const isCrossing = tile.structure === 'road';
+    const isStation = tile.structure === 'train_station';
+    const railY = isWater ? 0.28 : isCrossing ? 0.08 : 0.14;
+
+    if (isWater) {
+      // Concrete river piers + steel truss deck for railway water bridge
+      addPart(group, geoCyl, matDarkConcrete, 0.72, 1.8, 0.72, 0, -0.7, 0);
+      addPart(group, geoBox, matDarkSteel, TILE_SIZE * 0.48, 0.16, TILE_SIZE, 0, 0.16, 0);
+      for (const sx of [-1.05, 1.05]) {
+        addPart(group, geoBox, matRailSteel, 0.1, 0.9, TILE_SIZE, sx, 0.65, 0);
+        addPart(group, geoBox, matRailSteel, 0.12, 0.1, TILE_SIZE, sx, 1.1, 0);
+        for (const sz of [-1.4, 0, 1.4]) {
+          addPart(group, geoBox, matRailSteel, 0.1, 0.9, 0.12, sx, 0.65, sz);
+        }
+      }
+      if ((mask & (2 | 8)) !== 0 && (mask & (1 | 4)) === 0) {
+        // Rotate E-W bridge trusses if pure horizontal track
+        const ewBridge = new THREE.Group();
+        addPart(ewBridge, geoBox, matDarkSteel, TILE_SIZE, 0.16, TILE_SIZE * 0.48, 0, 0.16, 0);
+        for (const sz of [-1.05, 1.05]) {
+          addPart(ewBridge, geoBox, matRailSteel, TILE_SIZE, 0.1, 0.12, 0, 1.1, sz);
+          for (const sx of [-1.4, 0, 1.4]) {
+            addPart(ewBridge, geoBox, matRailSteel, 0.12, 0.9, 0.1, sx, 0.65, sz);
+          }
+        }
+        group.add(ewBridge);
+      }
+    } else if (!isCrossing && !isStation) {
+      // Crushed stone ballast embankment seated firmly into terrain
+      addPart(group, geoBox, matBallast, 1.45, 0.24, 1.45, 0, 0.02, 0);
+      if ((mask & 1) !== 0) addPart(group, geoBox, matBallast, 1.38, 0.24, 1.35, 0, 0.02, -1.32);
+      if ((mask & 4) !== 0) addPart(group, geoBox, matBallast, 1.38, 0.24, 1.35, 0, 0.02, 1.32);
+      if ((mask & 2) !== 0) addPart(group, geoBox, matBallast, 1.35, 0.24, 1.38, 1.32, 0.02, 0);
+      if ((mask & 8) !== 0) addPart(group, geoBox, matBallast, 1.35, 0.24, 1.38, -1.32, 0.02, 0);
+      if (mask === 0) addPart(group, geoBox, matBallast, 3.6, 0.24, 1.38, 0, 0.02, 0);
+    }
+
+    const gauge = 0.44;
+    const drawArm = (dx: number, dz: number, len: number) => {
+      const horiz = dx !== 0;
+      const cx = dx * (len / 2);
+      const cz = dz * (len / 2);
+      // Timber sleepers
+      if (!isCrossing) {
+        const steps = Math.max(2, Math.round(len / 0.48));
+        for (let i = 0; i < steps; i++) {
+          const t = (i + 0.5) / steps;
+          const sx = dx * len * t;
+          const sz = dz * len * t;
+          addPart(
+            group,
+            geoBox,
+            matSleeperWood,
+            horiz ? 0.16 : 1.05,
+            0.06,
+            horiz ? 1.05 : 0.16,
+            sx,
+            railY,
+            sz,
+          );
+        }
+      }
+      // Twin steel rails
+      for (const offset of [-gauge / 2, gauge / 2]) {
+        addPart(
+          group,
+          geoBox,
+          matRailSteel,
+          horiz ? len : 0.09,
+          0.07,
+          horiz ? 0.09 : len,
+          cx + (horiz ? 0 : offset),
+          railY + 0.04,
+          cz + (horiz ? offset : 0),
+        );
+      }
+    };
+
+    if (mask === 0) {
+      drawArm(-1, 0, 1.8);
+      drawArm(1, 0, 1.8);
+    } else {
+      if ((mask & 1) !== 0) drawArm(0, -1, 2.02);
+      if ((mask & 4) !== 0) drawArm(0, 1, 2.02);
+      if ((mask & 2) !== 0) drawArm(1, 0, 2.02);
+      if ((mask & 8) !== 0) drawArm(-1, 0, 2.02);
+    }
+
+    // Center rail joiner plate
+    addPart(group, geoBox, matSleeperWood, 0.9, 0.05, 0.9, 0, railY, 0);
+
+    // Railroad level crossing warning crossbucks & red/white gate bars
+    if (isCrossing) {
+      for (const [cx, cz] of [
+        [-1.35, -1.35],
+        [1.35, 1.35],
+      ]) {
+        addPart(group, geoCyl, matDarkSteel, 0.08, 1.15, 0.08, cx, 0.58 + tileBaseY * 0, cz);
+        addPart(group, geoBox, matWhiteClean, 0.65, 0.1, 0.06, cx, 1.05, cz, Math.PI / 4);
+        addPart(group, geoBox, matFireRed, 0.65, 0.1, 0.06, cx, 1.05, cz, -Math.PI / 4);
+        const gateDir = cx < 0 ? 1 : -1;
+        addPart(group, geoBox, matFireRed, 1.1, 0.07, 0.07, cx + gateDir * 0.55, 0.58, cz);
+        addPart(group, geoBox, matWhiteClean, 0.36, 0.08, 0.08, cx + gateDir * 0.55, 0.58, cz);
+      }
+    }
+  };
+
   const createTileMeshGroup: ModelFactory['createTileMeshGroup'] = (
     tile,
     pipeMask,
     cableMask,
     grid,
     elevDeckY,
+    extras,
   ) => {
     const group = new THREE.Group();
     const dynamicGeos: THREE.BufferGeometry[] = [];
@@ -510,14 +712,18 @@ export function createModelFactory(textures: ProceduralTextureCache): ModelFacto
 
     const tileBaseY = tile.terrainHeight <= WATER_LEVEL ? 0 : tile.terrainHeight;
     const { wx, wz } = gridToWorldCenter(tile.x, tile.z);
+    const canalMask = extras?.canalMask ?? (tile.canalMask || 0);
+    const subwayMask = extras?.subwayMask ?? (tile.subwayMask || 0);
+    const weddingActive = Boolean(extras?.weddingActive);
+    const queueCount = extras?.queueCount ?? 0;
 
-    // Underground Water Pipe & Power Cable Sub-Group (visible in Utility view or pipe/cable build mode)
+    // Underground Water Pipe & Power Cable Sub-Group (visible in Utility/Underground view or pipe/cable build mode)
     if (tile.hasWaterPipe || tile.hasPowerCable) {
       const conduitGroup = new THREE.Group();
       conduitGroup.userData.isConduitGroup = true;
       conduitGroup.visible = false;
-      const isWaterTile = tile.terrainHeight <= WATER_LEVEL;
-      const conduitY = isWaterTile ? tile.terrainHeight + 0.25 : 0.24;
+      const isWater = tile.terrainHeight <= WATER_LEVEL;
+      const conduitY = isWater ? tile.terrainHeight + 0.25 : 0.24;
 
       if (tile.hasWaterPipe) {
         addConduitMesh(
@@ -542,6 +748,70 @@ export function createModelFactory(textures: ProceduralTextureCache): ModelFacto
       group.add(conduitGroup);
     }
 
+    // Underground Subway Tunnel Sub-Group (visible in Underground info view / subway layer)
+    if (tile.hasSubwayTunnel || tile.structure === 'subway_station' || tile.structure === 'interchange_station') {
+      const subGroup = new THREE.Group();
+      subGroup.userData.isSubwayGroup = true;
+      subGroup.visible = false;
+      const subY = (tile.terrainHeight <= WATER_LEVEL ? tile.terrainHeight : 0) - 0.65;
+      const isStation = tile.structure === 'subway_station' || tile.structure === 'interchange_station';
+      const hubMat = isStation ? matSubwayHub : matSubwayTube;
+
+      const hub = new THREE.Mesh(geoCyl, hubMat);
+      const hubScale = tile.structure === 'interchange_station' ? 1.35 : isStation ? 0.95 : 0.56;
+      hub.scale.set(hubScale, 0.44, hubScale);
+      hub.position.set(0, subY, 0);
+      hub.userData.origMaterial = hubMat;
+      hub.userData.conduitKind = 'subway';
+      hub.renderOrder = 32;
+      subGroup.add(hub);
+
+      const subArms = [{ bit: 1, dx: 0, dz: -1 }, { bit: 2, dx: 1, dz: 0 }, { bit: 4, dx: 0, dz: 1 }, { bit: 8, dx: -1, dz: 0 }];
+      for (const a of subArms) {
+        if ((subwayMask & a.bit) !== 0 || subwayMask === 0) {
+          const segLen = subwayMask === 0 ? 1.5 : 2.15;
+          const tube = new THREE.Mesh(geoBox, matSubwayTube);
+          if (a.dx === 0) {
+            tube.scale.set(0.42, 0.34, segLen);
+            tube.position.set(0, subY, a.dz * (segLen * 0.5));
+          } else {
+            tube.scale.set(segLen, 0.34, 0.42);
+            tube.position.set(a.dx * (segLen * 0.5), subY, 0);
+          }
+          tube.userData.origMaterial = matSubwayTube;
+          tube.userData.conduitKind = 'subway';
+          tube.renderOrder = 32;
+          subGroup.add(tube);
+          if (subwayMask === 0) break;
+        }
+      }
+      group.add(subGroup);
+    }
+
+    // Carved Canal Quay Embankment & Arched Canal Bridge (when tile.hasCanal)
+    if (tile.hasCanal) {
+      const quayY = WATER_LEVEL - tileBaseY + 0.12;
+      const wallH = 1.15;
+      if ((canalMask & 1) === 0) addPart(group, geoBox, matCanalStone, TILE_SIZE, wallH, 0.28, 0, quayY - 0.32, -TILE_SIZE / 2 + 0.14);
+      if ((canalMask & 4) === 0) addPart(group, geoBox, matCanalStone, TILE_SIZE, wallH, 0.28, 0, quayY - 0.32, TILE_SIZE / 2 - 0.14);
+      if ((canalMask & 2) === 0) addPart(group, geoBox, matCanalStone, 0.28, wallH, TILE_SIZE, TILE_SIZE / 2 - 0.14, quayY - 0.32, 0);
+      if ((canalMask & 8) === 0) addPart(group, geoBox, matCanalStone, 0.28, wallH, TILE_SIZE, -TILE_SIZE / 2 + 0.14, quayY - 0.32, 0);
+      // Warm canal bank lamps on corners
+      addPart(group, geoCyl, matDarkSteel, 0.08, 0.72, 0.08, -1.78, quayY + 0.45, -1.78);
+      addPart(group, geoSphere, matLampWarm, 0.16, 0.16, 0.16, -1.78, quayY + 0.85, -1.78);
+
+      if (tile.structure === 'road') {
+        // Arched road bridge deck spanning cleanly over the canal water
+        const bridgeY = WATER_LEVEL - tileBaseY + 0.65;
+        const deckMat = roadNormalMats[tile.roadMask & 15];
+        addPart(group, geoBox, deckMat, TILE_SIZE, 0.14, 2.75, 0, bridgeY, 0);
+        addPart(group, geoBox, matCanalStone, TILE_SIZE, 0.28, 0.18, 0, bridgeY + 0.14, -1.35);
+        addPart(group, geoBox, matCanalStone, TILE_SIZE, 0.28, 0.18, 0, bridgeY + 0.14, 1.35);
+        addPart(group, geoBox, matDarkConcrete, 0.45, 0.95, 2.8, -1.75, bridgeY - 0.45, 0);
+        addPart(group, geoBox, matDarkConcrete, 0.45, 0.95, 2.8, 1.75, bridgeY - 0.45, 0);
+      }
+    }
+
     // Unbuilt zone pad
     if (tile.structure === 'none' && tile.zone) {
       const mat =
@@ -554,7 +824,7 @@ export function createModelFactory(textures: ProceduralTextureCache): ModelFacto
       return group;
     }
 
-    if (tile.structure === 'road') {
+    if (tile.structure === 'road' && !tile.hasCanal) {
       const roadMat = roadNormalMats[tile.roadMask & 15];
       const { topGeo, skirtGeo } = buildSlopedGroundRoadGeometries(grid, tile.x, tile.z, tileBaseY);
       trackDynamicGeo(topGeo);
@@ -625,6 +895,7 @@ export function createModelFactory(textures: ProceduralTextureCache): ModelFacto
           matDarkConcrete,
           matSteel,
           matPylonWhite: matWhiteClean,
+          matLightUp: matBridgeLightUp,
         },
         geoBox,
         geoCyl,
@@ -633,17 +904,215 @@ export function createModelFactory(textures: ProceduralTextureCache): ModelFacto
       group.add(elevGroup);
     }
 
-    if (tile.structure === 'road' || tile.structure === 'none') {
+    if (tile.hasRail) {
+      addRailTrackMesh(group, tile, tileBaseY);
+    }
+
+    if (tile.structure === 'road' || tile.structure === 'none' || tile.merged?.role === 'part') {
       return group;
     }
 
+    // Determine multi-tile building container (origin of 2x1 / 1x2 / 2x2 merge centers between spanned tiles)
+    const spanX = tile.merged?.role === 'origin' ? tile.merged.spanX : 1;
+    const spanZ = tile.merged?.role === 'origin' ? tile.merged.spanZ : 1;
+    const bldgOffsetX = ((spanX - 1) * TILE_SIZE) / 2;
+    const bldgOffsetZ = ((spanZ - 1) * TILE_SIZE) / 2;
+    const bldg = spanX > 1 || spanZ > 1 ? new THREE.Group() : group;
+    if (bldg !== group) {
+      bldg.position.set(bldgOffsetX, 0, bldgOffsetZ);
+      group.add(bldg);
+    }
+
     // Sloped-terrain concrete parcel apron & deep foundation plinth under every building
-    addPart(group, geoBox, matDarkConcrete, 3.84, 1.8, 3.84, 0, -0.84, 0);
-    addPart(group, geoBox, matConcrete, 3.76, 0.12, 3.76, 0, 0.06, 0);
+    addPart(bldg, geoBox, matDarkConcrete, spanX * TILE_SIZE - 0.16, 1.8, spanZ * TILE_SIZE - 0.16, 0, -0.84, 0);
+    addPart(bldg, geoBox, matConcrete, spanX * TILE_SIZE - 0.24, 0.12, spanZ * TILE_SIZE - 0.24, 0, 0.06, 0);
 
     const v = tile.variant;
 
-    if (tile.structure === 'residential') {
+    if (tile.structure === 'residential' && spanX === 2 && spanZ === 2) {
+      // 2x2 Mega Luxury Twin Residential Skyscraper Complex
+      const towerMat = towerFacadeMats[v % towerFacadeMats.length];
+      addPart(bldg, geoBox, matParkLawn, 7.2, 0.18, 7.2, 0, 0.12, 0);
+      addPart(bldg, geoBox, matDarkConcrete, 6.4, 0.9, 6.2, 0, 0.56, 0);
+      addPart(bldg, geoBox, towerMat, 2.55, 10.8, 2.55, -1.65, 6.0, -1.1);
+      addPart(bldg, geoBox, towerMat, 2.55, 12.2, 2.55, 1.65, 6.7, 1.1);
+      addPart(bldg, geoBox, matGlass, 3.6, 0.85, 1.65, 0, 6.4, 0);
+      addPart(bldg, geoBox, matEcoGreen, 3.3, 0.16, 1.4, 0, 6.9, 0);
+      for (const fl of [3.2, 6.4, 9.6]) {
+        addPart(bldg, geoBox, matConcrete, 2.74, 0.16, 2.74, -1.65, fl, -1.1);
+        addPart(bldg, geoBox, matConcrete, 2.74, 0.16, 2.74, 1.65, fl, 1.1);
+      }
+      addPart(bldg, geoBox, matNeonCyan, 2.7, 0.18, 2.7, 1.65, 12.75, 1.1);
+      addPart(bldg, geoBox, matRoofGravel, 2.4, 0.1, 2.4, -1.65, 11.45, -1.1);
+      addPart(bldg, geoCyl, matSteel, 0.52, 0.8, 0.52, -1.65, 11.85, -1.1);
+      addTree(bldg, -2.5, 2.3, 0.95);
+      addTree(bldg, 2.5, -2.3, 0.95);
+      addTree(bldg, -2.6, 0.8, 0.78);
+    } else if (tile.structure === 'residential' && spanX === 2 && spanZ === 1) {
+      // 2x1 Merged Twin Grand Residence Complex with Skybridge & Roof Garden
+      const towerMat = towerFacadeMats[v % towerFacadeMats.length];
+      const h = 4.6 + Math.max(0, (tile.level || 1) - 1) * 2.2;
+      addPart(bldg, geoBox, matParkLawn, 7.2, 0.16, 3.4, 0, 0.12, 0);
+      addPart(bldg, geoBox, matDarkConcrete, 6.8, 0.75, 2.9, 0, 0.52, 0);
+      addPart(bldg, geoBox, towerMat, 2.55, h, 2.35, -1.85, h / 2 + 0.85, 0);
+      addPart(bldg, geoBox, towerMat, 2.55, h + 1.1, 2.35, 1.85, (h + 1.1) / 2 + 0.85, 0);
+      addPart(bldg, geoBox, matGlass, 1.65, 0.9, 1.35, 0, h * 0.65 + 0.8, 0);
+      addPart(bldg, geoBox, matEcoGreen, 1.5, 0.14, 1.2, 0, h * 0.65 + 1.32, 0);
+      addPart(bldg, geoBox, matNeonCyan, 2.66, 0.16, 2.46, 1.85, h + 1.98, 0);
+      addTree(bldg, 0, 1.05, 0.82);
+    } else if (tile.structure === 'commercial' && spanX === 2 && spanZ === 2) {
+      // 2x2 Mega-Mall & Corporate Twin Skyscraper Atrium
+      addPart(bldg, geoBox, matDarkConcrete, 7.2, 1.45, 7.0, 0, 0.8, 0);
+      addPart(bldg, geoBox, matGlass, 5.4, 1.75, 4.6, 0, 1.8, 0);
+      addPart(bldg, geoBox, matNeonCyan, 6.2, 0.2, 0.18, 0, 2.15, 3.52);
+      addPart(bldg, geoBox, matGlass, 2.75, 11.6, 2.65, -1.7, 7.4, -1.25);
+      addPart(bldg, geoBox, matGlass, 2.75, 13.4, 2.65, 1.7, 8.3, 1.05);
+      addPart(bldg, geoBox, matGlass, 3.8, 1.1, 1.7, 0, 8.2, -0.1);
+      addPart(bldg, geoBox, matNeonAmber, 3.9, 0.16, 1.8, 0, 7.65, -0.1);
+      addPart(bldg, geoBox, matNeonCyan, 2.86, 0.22, 2.76, 1.7, 14.9, 1.05);
+      addPart(bldg, geoBox, matNeonAmber, 2.86, 0.22, 2.76, -1.7, 13.1, -1.25);
+      addPart(bldg, geoCyl, matSteel, 0.16, 3.2, 0.16, 1.7, 16.5, 1.05);
+    } else if (tile.structure === 'commercial' && spanX === 2 && spanZ === 1) {
+      // 2x1 Merged Flagship Grand Department Atrium & Twin Business Towers
+      const h = 5.2 + Math.max(0, (tile.level || 1) - 1) * 2.2;
+      addPart(bldg, geoBox, matDarkConcrete, 7.2, 1.25, 3.2, 0, 0.72, 0);
+      addPart(bldg, geoBox, matGlass, 6.4, 1.3, 2.6, 0, 1.65, 0.15);
+      addPart(bldg, geoBox, matNeonAmber, 6.6, 0.18, 0.14, 0, 1.9, 1.48);
+      addPart(bldg, geoBox, matGlass, 2.6, h, 2.3, -1.85, h / 2 + 1.3, 0);
+      addPart(bldg, geoBox, matGlass, 2.6, h + 1.4, 2.3, 1.85, (h + 1.4) / 2 + 1.3, 0);
+      addPart(bldg, geoBox, matNeonCyan, 2.7, 0.18, 2.4, 1.85, h + 2.72, 0);
+      addPart(bldg, geoCyl, matSteel, 0.12, 1.8, 0.12, 1.85, h + 3.6, 0);
+    } else if (tile.structure === 'industrial' && spanX === 2 && spanZ === 2) {
+      // 2x2 Large High-Tech Automated Manufacturing Plant Complex
+      addPart(bldg, geoBox, matConcrete, 7.3, 0.24, 7.3, 0, 0.18, 0);
+      addPart(bldg, geoBox, matCorrugated, 5.8, 3.4, 3.6, 0, 1.9, -1.35);
+      addPart(bldg, geoBox, matDarkSteel, 6.0, 0.28, 3.8, 0, 3.7, -1.35);
+      addPart(bldg, geoBox, matSolarPanel, 5.2, 0.12, 2.8, 0, 3.9, -1.35);
+      addPart(bldg, geoBox, matBrick, 3.2, 2.8, 2.4, -1.65, 1.6, 1.8);
+      addPart(bldg, geoBox, matCopper, 2.4, 0.34, 6.2, 1.85, 4.3, 0);
+      addPart(bldg, geoCyl, matSteel, 1.25, 3.4, 1.25, 2.2, 1.9, 1.9);
+      addPart(bldg, geoCyl, matDarkSteel, 0.5, 6.6, 0.5, -2.5, 3.5, -2.4);
+      addPart(bldg, geoCyl, matDarkSteel, 0.45, 5.8, 0.45, -1.5, 3.1, -2.5);
+      group.userData.smokeEmitters = [
+        new THREE.Vector3(-2.5 + bldgOffsetX, 6.85, -2.4 + bldgOffsetZ),
+        new THREE.Vector3(-1.5 + bldgOffsetX, 6.05, -2.5 + bldgOffsetZ),
+      ];
+    } else if (tile.structure === 'industrial' && spanX === 2 && spanZ === 1) {
+      // 2x1 Merged Double-Bay Automated Factory & Logistics Hub
+      addPart(bldg, geoBox, matConcrete, 7.25, 0.22, 3.4, 0, 0.18, 0);
+      addPart(bldg, geoBox, matCorrugated, 6.4, 2.8, 2.55, 0, 1.6, -0.2);
+      addPart(bldg, geoBox, matDarkSteel, 6.55, 0.24, 2.7, 0, 3.05, -0.2);
+      addPart(bldg, geoBox, matSolarPanel, 5.6, 0.1, 1.9, 0, 3.2, -0.2);
+      addPart(bldg, geoCyl, matDarkSteel, 0.42, 5.2, 0.42, -2.4, 2.75, -0.9);
+      addPart(bldg, geoCyl, matDarkSteel, 0.42, 4.6, 0.42, -1.4, 2.45, -0.9);
+      addPart(bldg, geoCyl, matSteel, 0.95, 2.8, 0.95, 2.4, 1.55, 0.65);
+      group.userData.smokeEmitters = [
+        new THREE.Vector3(-2.4 + bldgOffsetX, 5.4, -0.9 + bldgOffsetZ),
+        new THREE.Vector3(-1.4 + bldgOffsetX, 4.8, -0.9 + bldgOffsetZ),
+      ];
+    } else if (tile.structure === 'hospital' && (spanX > 1 || spanZ > 1)) {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      if (spanX === 2 && spanZ === 2) {
+        // 2x2 Super Medical Center Campus
+        const h = 4.6 + (lvl - 1) * 1.3;
+        addPart(bldg, geoBox, matParkLawn, 7.2, 0.16, 7.2, 0, 0.12, 0);
+        addPart(bldg, geoBox, matWhiteClean, 6.6, h, 2.3, 0, h / 2 + 0.24, -1.85);
+        addPart(bldg, geoBox, matWhiteClean, 2.45, h - 0.5, 3.4, -2.05, (h - 0.5) / 2 + 0.24, 1.15);
+        addPart(bldg, geoBox, matWhiteClean, 2.45, h - 0.5, 3.4, 2.05, (h - 0.5) / 2 + 0.24, 1.15);
+        addPart(bldg, geoBox, matGlass, 2.6, h - 1.1, 2.2, 0, (h - 1.1) / 2 + 0.24, 0.7);
+        // Connecting sky-bridge
+        addPart(bldg, geoBox, matGlass, 2.6, 0.95, 1.4, 0, h - 1.1, 2.0);
+        // Prominent Red Crosses & dual rooftop helipad
+        addPart(bldg, geoBox, matFireRed, 1.45, 0.36, 0.14, 0, h - 0.5, 1.86);
+        addPart(bldg, geoBox, matFireRed, 0.36, 1.45, 0.14, 0, h - 0.5, 1.86);
+        addPart(bldg, geoCyl, matDarkSteel, 1.65, 0.14, 1.65, 1.65, h + 0.32, -1.85);
+        addPart(bldg, geoBox, matLampWarm, 0.65, 0.06, 0.16, 1.65, h + 0.42, -1.85);
+        addPart(bldg, geoCyl, matDarkSteel, 1.65, 0.14, 1.65, -1.65, h + 0.32, -1.85);
+        const beacon = addPart(bldg, geoBox, matBeaconRed, 0.34, 0.34, 0.34, 0, h + 0.46, -1.85);
+        group.userData.beacon = beacon;
+        addTree(bldg, -2.9, 2.9, 0.85);
+        addTree(bldg, 2.9, 2.9, 0.85);
+      } else {
+        // 2x1 or 1x2 Merged General Hospital Campus (rotate 90deg for 1x2)
+        if (spanX === 1 && spanZ === 2) {
+          bldg.rotation.y = Math.PI / 2;
+        }
+        const h = 3.4 + (lvl - 1) * 1.15;
+        addPart(bldg, geoBox, matWhiteClean, 6.9, h, 2.0, 0, h / 2 + 0.2, -0.45);
+        addPart(bldg, geoBox, matGlass, 3.4, h - 0.5, 1.35, 0, (h - 0.5) / 2 + 0.2, 0.75);
+        addPart(bldg, geoBox, matRoofGravel, 6.65, 0.1, 1.85, 0, h + 0.24, -0.45);
+        // Emergency ambulance canopy
+        addPart(bldg, geoBox, matPoliceBlue, 2.1, 0.16, 1.25, -2.0, 1.35, 0.92);
+        addPart(bldg, geoBox, matFireRed, 1.15, 0.28, 0.12, 0, h - 0.4, 1.46);
+        addPart(bldg, geoBox, matFireRed, 0.28, 1.15, 0.12, 0, h - 0.4, 1.46);
+        addPart(bldg, geoCyl, matDarkSteel, 1.4, 0.12, 1.4, 2.15, h + 0.32, -0.45);
+        addPart(bldg, geoBox, matLampWarm, 0.55, 0.06, 0.14, 2.15, h + 0.4, -0.45);
+        const beacon = addPart(bldg, geoBox, matBeaconRed, 0.28, 0.28, 0.28, -2.4, h + 0.42, -0.45);
+        group.userData.beacon = beacon;
+      }
+    } else if (spanX === 2 && spanZ === 1) {
+      // 2x1 Merged Civic / Park / Tourism / Parking Grand Complex
+      const st = tile.structure;
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      if (st === 'park_small') {
+        addPart(bldg, geoBox, matParkLawn, 7.2, 0.18, 3.4, 0, 0.14, 0);
+        addPart(bldg, geoBox, matConcrete, 6.8, 0.2, 0.65, 0, 0.15, 0);
+        addPart(bldg, geoCyl, matWhiteClean, 1.5, 0.22, 1.5, 0, 0.28, 0);
+        addPart(bldg, geoCyl, matWater, 1.2, 0.25, 1.2, 0, 0.3, 0);
+        const jet = addPart(bldg, geoCyl, matWater, 0.24, 1.1, 0.24, 0, 0.95, 0);
+        group.userData.fountainJet = jet;
+        addTree(bldg, -2.6, -1.0, 1.0);
+        addTree(bldg, -2.2, 1.0, 0.85);
+        addTree(bldg, 2.6, -1.0, 0.95);
+        addTree(bldg, 2.2, 1.0, 0.9);
+      } else if (st === 'school' || st === 'library') {
+        const wallM = st === 'school' ? matBrick : matWhiteClean;
+        const h = 2.0 + (lvl - 1) * 0.45;
+        addPart(bldg, geoBox, matParkLawn, 7.1, 0.16, 3.4, 0, 0.12, 0);
+        addPart(bldg, geoBox, wallM, 6.4, h, 1.5, 0, h / 2 + 0.2, -0.5);
+        addPart(bldg, geoBox, wallM, 1.5, h, 2.3, -2.4, h / 2 + 0.2, 0.3);
+        addPart(bldg, geoBox, wallM, 1.5, h, 2.3, 2.4, h / 2 + 0.2, 0.3);
+        addPart(bldg, geoBox, matGlass, 2.2, h - 0.3, 1.1, 0, (h - 0.3) / 2 + 0.2, 0.55);
+        addPart(bldg, geoCyl, st === 'school' ? matFireRed : matCopper, 1.15, 1.0, 1.15, 0, h + 0.72, -0.3);
+        addTree(bldg, -1.2, 1.25, 0.7);
+        addTree(bldg, 1.2, 1.25, 0.7);
+      } else if (st === 'police_station' || st === 'fire_station') {
+        const isFire = st === 'fire_station';
+        const h = 2.2 + (lvl - 1) * 0.55;
+        addPart(bldg, geoBox, isFire ? matBrick : matWhiteClean, 6.6, h, 2.45, 0, h / 2 + 0.18, 0);
+        addPart(bldg, geoBox, isFire ? matFireRed : matPoliceBlue, 6.8, 0.36, 2.6, 0, h + 0.2, 0);
+        addPart(bldg, geoBox, matGlass, 3.2, 1.1, 0.14, 0, 1.1, 1.28);
+        const beacon = addPart(bldg, geoBox, isFire ? matBeaconRed : matBeaconBlue, 0.48, 0.38, 0.48, 0, h + 0.52, 0.3);
+        group.userData.beacon = beacon;
+      } else if (st === 'parking_lot' || st === 'parking_plaza') {
+        const decks = st === 'parking_plaza' ? lvl + 2 : 1;
+        for (let d = 0; d < decks; d++) {
+          const dy = 0.22 + d * 0.72;
+          addPart(bldg, geoBox, matConcrete, 6.9, 0.14, 3.15, 0, dy, 0);
+          for (const cx of [-2.4, -0.8, 0.8, 2.4]) {
+            addPart(bldg, geoBox, carBodyMats[(d + Math.abs(Math.round(cx))) % carBodyMats.length], 0.5, 0.26, 0.86, cx, dy + 0.22, 0.7);
+            addPart(bldg, geoBox, carBodyMats[(d + 2 + Math.abs(Math.round(cx))) % carBodyMats.length], 0.5, 0.26, 0.86, cx, dy + 0.22, -0.7);
+          }
+        }
+        addPart(bldg, geoBox, matPoliceBlue, 0.9, decks * 0.72 + 0.4, 0.9, 2.8, (decks * 0.72) / 2 + 0.2, 1.0);
+      } else if (st === 'food_stall_street' || st === 'gallery_street') {
+        const isFood = st === 'food_stall_street';
+        addPart(bldg, geoBox, matConcrete, 7.2, 0.18, 3.4, 0, 0.14, 0);
+        for (let k = 0; k < 4; k++) {
+          const sx = -2.4 + k * 1.6;
+          addPart(bldg, geoBox, isFood ? matWoodDeck : matWhiteClean, 1.25, 1.45, 1.9, sx, 0.9, -0.2);
+          addPart(bldg, geoBox, awningMats[k % awningMats.length], 1.38, 0.22, 0.8, sx, 1.55, 0.85);
+          addPart(bldg, geoSphere, matLampWarm, 0.22, 0.24, 0.22, sx, 1.9, 0.75);
+        }
+      } else {
+        // 2x1 Recycling / General Complex
+        addPart(bldg, geoBox, matConcrete, 7.2, 0.2, 3.4, 0, 0.14, 0);
+        addPart(bldg, geoBox, matCorrugated, 5.8, 1.95, 2.1, -0.3, 1.15, -0.35);
+        addPart(bldg, geoBox, matEcoGreen, 6.0, 0.24, 2.25, -0.3, 2.22, -0.35);
+        addPart(bldg, geoBox, matSolarPanel, 4.8, 0.1, 1.4, -0.3, 2.4, -0.35);
+        addPart(bldg, geoCyl, matNeonCyan, 0.75, 1.45, 0.75, 2.5, 0.9, 0.7);
+      }
+    } else if (tile.structure === 'residential') {
       const wallMat = houseWallMats[v % houseWallMats.length];
       const roofMat = houseRoofMats[v % houseRoofMats.length];
 
@@ -1017,6 +1486,489 @@ export function createModelFactory(textures: ProceduralTextureCache): ModelFacto
         addPart(group, geoBox, matSolarPanel, 2.4, 0.08, 1.2, 0, 2.2, -0.65);
       }
       addPart(group, geoBox, matNeonCyan, 0.34, 0.24, 0.12, 0.95, 1.66 + (lvl - 1) * 0.3, 0.45);
+    } else if (tile.structure === 'geothermal_plant') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      addPart(group, geoBox, matConcrete, 3.5, 0.18, 3.5, 0, 0.12, 0);
+      // Warm geothermal mineral pool & heat-exchanger hall
+      addPart(group, geoCyl, matWater, 1.45, 0.32, 1.45, -0.85, 0.24, 0.78);
+      addPart(group, geoBox, matSteel, 1.9, 1.45 + (lvl - 1) * 0.35, 1.5, 0.65, 0.88 + (lvl - 1) * 0.18, -0.65);
+      addPart(group, geoBox, matCopper, 2.0, 0.22, 1.6, 0.65, 1.66 + (lvl - 1) * 0.35, -0.65);
+      // Steam separator & condenser stacks
+      const towerH = 2.9 + (lvl - 1) * 0.55;
+      addPart(group, geoCyl, matSteel, 0.65, towerH, 0.65, -0.92, towerH / 2 + 0.16, -0.78);
+      addPart(group, geoCyl, matNeonCyan, 0.72, 0.16, 0.72, -0.92, towerH * 0.65, -0.78);
+      addPart(group, geoCyl, matCopper, 0.32, 1.65, 0.32, 0.85, 0.95, 0.92);
+      group.userData.smokeEmitters = [new THREE.Vector3(-0.92, towerH + 0.22, -0.78)];
+    } else if (tile.structure === 'train_station') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      // Raised passenger platforms flanking rail tracks
+      addPart(group, geoBox, matConcrete, 3.65, 0.42, 1.05, 0, 0.28, -1.18);
+      addPart(group, geoBox, matConcrete, 3.65, 0.42, 1.05, 0, 0.28, 1.18);
+      // Concourse station hall & glass platform canopies
+      addPart(group, geoBox, matBrick, 2.85, 1.55 + (lvl - 1) * 0.4, 0.92, 0, 1.08 + (lvl - 1) * 0.2, -1.2);
+      addPart(group, geoBox, matGlass, 3.5, 0.12, 1.35, 0, 1.9 + (lvl - 1) * 0.4, -0.92);
+      addPart(group, geoBox, matGlass, 3.5, 0.12, 1.15, 0, 1.72 + (lvl - 1) * 0.3, 1.12);
+      addPart(group, geoBox, matLampWarm, 1.15, 0.26, 0.12, 0, 1.55 + (lvl - 1) * 0.3, -0.7);
+      // Overhead catenary portal
+      addPart(group, geoBox, matSteel, 0.14, 2.05, 2.75, -1.45, 1.15, 0);
+      addPart(group, geoBox, matSteel, 0.14, 2.05, 2.75, 1.45, 1.15, 0);
+      if (lvl >= 2) {
+        addPart(group, geoBox, matNeonCyan, 2.4, 0.14, 0.14, 0, 2.05 + (lvl - 1) * 0.4, -1.2);
+      }
+      if (lvl >= 3) {
+        addPart(group, geoBox, matGlass, 1.85, 0.85, 0.85, 0, 2.45, -1.2);
+      }
+    } else if (tile.structure === 'parking_lot') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      // Paved asphalt lot with white parking stalls & wheel stops
+      addPart(group, geoBox, matDarkConcrete, 3.65, 0.14, 3.65, 0, 0.1, 0);
+      for (const sx of [-1.25, -0.45, 0.35, 1.15]) {
+        addPart(group, geoBox, matWhiteClean, 0.06, 0.04, 1.05, sx, 0.19, -0.95);
+        addPart(group, geoBox, matWhiteClean, 0.06, 0.04, 1.05, sx, 0.19, 0.95);
+      }
+      // Parked miniature colorful cars
+      const slotCoords: Array<[number, number]> = [
+        [-0.85, -0.95],
+        [-0.05, -0.95],
+        [0.75, -0.95],
+        [-0.85, 0.95],
+        [0.75, 0.95],
+      ];
+      const maxCars = lvl === 1 ? 3 : lvl === 2 ? 4 : 5;
+      for (let i = 0; i < maxCars; i++) {
+        const [cx, cz] = slotCoords[i];
+        addPart(group, geoBox, carBodyMats[(i + tile.variant) % carBodyMats.length], 0.48, 0.24, 0.84, cx, 0.3, cz);
+        addPart(group, geoBox, matGlass, 0.38, 0.14, 0.46, cx, 0.46, cz);
+      }
+      // Ticket gate booth & light pole
+      addPart(group, geoBox, matPoliceBlue, 0.55, 0.65, 0.55, -1.42, 0.48, 0.0);
+      addPart(group, geoBox, matNeonCyan, 0.25, 0.28, 0.08, -1.42, 0.95, 0.0);
+      if (lvl >= 2) {
+        // EV charging pedestals
+        addPart(group, geoBox, matSignalGreen, 0.16, 0.55, 0.16, 1.45, 0.42, -0.95);
+        addPart(group, geoBox, matSignalGreen, 0.16, 0.55, 0.16, 1.45, 0.42, 0.95);
+      }
+      if (lvl >= 3) {
+        // Solar carport canopy over north stalls
+        addPart(group, geoBox, matSteel, 0.12, 1.05, 0.12, -1.35, 0.65, -1.35);
+        addPart(group, geoBox, matSteel, 0.12, 1.05, 0.12, 1.35, 0.65, -1.35);
+        addPart(group, geoBox, matGlass, 3.1, 0.1, 1.25, 0, 1.2, -0.95);
+      }
+    } else if (tile.structure === 'parking_plaza') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      const decks = lvl + 1;
+      for (let d = 0; d < decks; d++) {
+        const dy = 0.22 + d * 0.72;
+        addPart(group, geoBox, matConcrete, 3.3, 0.14, 3.15, 0, dy, 0);
+        addPart(group, geoBox, matSteel, 3.34, 0.18, 0.08, 0, dy + 0.16, 1.54);
+        addPart(group, geoBox, matSteel, 3.34, 0.18, 0.08, 0, dy + 0.16, -1.54);
+        // Parked cars on deck
+        addPart(group, geoBox, carBodyMats[(d * 2) % carBodyMats.length], 0.5, 0.26, 0.88, -0.85, dy + 0.2, 0.65);
+        addPart(group, geoBox, carBodyMats[(d * 2 + 1) % carBodyMats.length], 0.5, 0.26, 0.88, 0.55, dy + 0.2, -0.65);
+      }
+      const totalH = decks * 0.72 + 0.25;
+      addPart(group, geoBox, matPoliceBlue, 0.82, totalH, 0.82, 1.15, totalH / 2 + 0.1, 1.05);
+      addPart(group, geoBox, matNeonCyan, 0.45, 0.35, 0.1, 1.15, totalH - 0.1, 1.48);
+    } else if (tile.structure === 'university') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      addPart(group, geoBox, matParkLawn, 3.55, 0.16, 3.55, 0, 0.11, 0);
+      const bh = 1.85 + (lvl - 1) * 0.45;
+      addPart(group, geoBox, matBrick, 3.25, bh, 1.25, 0, bh / 2 + 0.18, -0.92);
+      addPart(group, geoBox, matBrick, 1.05, bh - 0.15, 1.75, -1.08, (bh - 0.15) / 2 + 0.18, 0.48);
+      addPart(group, geoBox, matBrick, 1.05, bh - 0.15, 1.75, 1.08, (bh - 0.15) / 2 + 0.18, 0.48);
+      // Grand central copper dome & portico columns
+      addPart(group, geoCyl, matWhiteClean, 1.08, bh + 0.65, 1.08, 0, (bh + 0.65) / 2 + 0.18, -0.85);
+      addPart(group, geoSphere, matCopper, 1.12, 0.95, 1.12, 0, bh + 0.95, -0.85);
+      addPart(group, geoBox, matLampWarm, 0.42, 0.42, 0.08, 0, bh + 0.22, -0.28);
+      addTree(group, 0, 1.0, 0.78);
+    } else if (tile.structure === 'library') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      addPart(group, geoBox, matConcrete, 3.45, 0.28, 3.45, 0, 0.2, 0);
+      const h = 1.65 + (lvl - 1) * 0.4;
+      addPart(group, geoBox, matWhiteClean, 2.85, h, 2.25, 0, h / 2 + 0.34, -0.15);
+      // Classical columns along facade
+      for (const cx of [-1.1, -0.38, 0.38, 1.1]) {
+        addPart(group, geoCyl, matWhiteClean, 0.18, h, 0.18, cx, h / 2 + 0.34, 1.12);
+      }
+      addPart(group, geoBox, matConcrete, 2.95, 0.2, 0.55, 0, h + 0.4, 1.05);
+      addPart(group, geoCyl, matGlass, 1.45, 0.85 + (lvl - 1) * 0.2, 1.45, 0, h + 0.72, -0.15);
+      addPart(group, geoBox, matLampWarm, 1.85, 0.52, 0.08, 0, h * 0.65, 0.99);
+    } else if (tile.structure === 'city_hall') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      addPart(group, geoBox, matWhiteClean, 3.55, 0.34, 3.55, 0, 0.22, 0);
+      const h = 2.0 + (lvl - 1) * 0.55;
+      addPart(group, geoBox, matWhiteClean, 3.2, h, 2.1, 0, h / 2 + 0.36, -0.2);
+      for (const cx of [-1.2, -0.4, 0.4, 1.2]) {
+        addPart(group, geoCyl, matWhiteClean, 0.2, h, 0.2, cx, h / 2 + 0.36, 0.98);
+      }
+      addPart(group, geoCyl, matWhiteClean, 1.25, 1.15, 1.25, 0, h + 0.85, -0.2);
+      addPart(group, geoSphere, matGold, 1.28, 1.15, 1.28, 0, h + 1.55, -0.2);
+      addPart(group, geoCyl, matGold, 0.12, 0.85, 0.12, 0, h + 2.35, -0.2);
+    } else if (tile.structure === 'botanical_garden') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      addPart(group, geoBox, matParkLawn, 3.5, 0.18, 3.5, 0, 0.13, 0);
+      addPart(group, geoCyl, matWhiteClean, 2.65, 0.4, 2.65, 0, 0.35, 0);
+      // Translucent glass geodesic conservatory dome
+      const domeSize = 2.38 + (lvl - 1) * 0.2;
+      addPart(group, geoSphere, matGlass, domeSize, domeSize * 0.92, domeSize, 0, 1.15, 0);
+      addPart(group, geoCyl, matSteel, domeSize + 0.08, 0.12, domeSize + 0.08, 0, 0.58, 0);
+      addTree(group, 0, 0, 0.9);
+      addTree(group, -1.25, 1.18, 0.62);
+      addTree(group, 1.25, -1.18, 0.62);
+    } else if (tile.structure === 'stadium') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      addPart(group, geoBox, matConcrete, 3.65, 0.2, 3.65, 0, 0.14, 0);
+      const bowlH = 1.25 + (lvl - 1) * 0.35;
+      addPart(group, geoCyl, matWhiteClean, 3.45, bowlH, 3.15, 0, bowlH / 2 + 0.2, 0);
+      addPart(group, geoCyl, matParkLawn, 2.35, bowlH + 0.06, 2.05, 0, bowlH / 2 + 0.2, 0);
+      addPart(group, geoCyl, matNeonCyan, 3.52, 0.14, 3.22, 0, bowlH + 0.22, 0);
+      for (const [fx, fz] of [
+        [-1.45, -1.35],
+        [1.45, -1.35],
+        [-1.45, 1.35],
+        [1.45, 1.35],
+      ]) {
+        addPart(group, geoCyl, matSteel, 0.1, 2.25 + (lvl - 1) * 0.35, 0.1, fx, 1.35, fz);
+        addPart(group, geoBox, matLampWarm, 0.38, 0.24, 0.18, fx * 0.9, 2.48 + (lvl - 1) * 0.35, fz * 0.9);
+      }
+    } else if (tile.structure === 'ferris_wheel') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      addPart(group, geoBox, matConcrete, 3.45, 0.18, 3.45, 0, 0.13, 0);
+      addPart(group, geoBox, matNeonAmber, 1.6, 0.45, 0.85, 0, 0.42, 0.95);
+      // A-frame support legs
+      const hubY = 2.75 + (lvl - 1) * 0.35;
+      for (const lz of [-0.45, 0.45]) {
+        const legL = addPart(group, geoBox, matWhiteClean, 0.16, hubY * 1.12, 0.16, -0.6, hubY * 0.52, lz);
+        legL.rotation.z = -0.22;
+        const legR = addPart(group, geoBox, matWhiteClean, 0.16, hubY * 1.12, 0.16, 0.6, hubY * 0.52, lz);
+        legR.rotation.z = 0.22;
+      }
+      // Rotating ferris wheel with glowing circular rim and 12 colorful gondolas
+      const wheelGroup = new THREE.Group();
+      wheelGroup.position.set(0, hubY, 0);
+      const radius = 1.7 + (lvl - 1) * 0.22;
+      const outerRimF = new THREE.Mesh(geoTorusRing, matWhiteClean);
+      outerRimF.scale.set(radius, radius, 1);
+      outerRimF.position.z = 0.2;
+      outerRimF.userData.origMaterial = matWhiteClean;
+      wheelGroup.add(outerRimF);
+      const outerRimB = new THREE.Mesh(geoTorusRing, matNeonCyan);
+      outerRimB.scale.set(radius * 0.92, radius * 0.92, 1);
+      outerRimB.position.z = -0.2;
+      outerRimB.userData.origMaterial = matNeonCyan;
+      wheelGroup.add(outerRimB);
+      const hubCore = new THREE.Mesh(geoCyl, matNeonAmber);
+      hubCore.scale.set(0.45, 0.6, 0.45);
+      hubCore.rotation.x = Math.PI / 2;
+      hubCore.userData.origMaterial = matNeonAmber;
+      wheelGroup.add(hubCore);
+
+      const numGondolas = 12;
+      for (let i = 0; i < numGondolas; i++) {
+        const a = (i / numGondolas) * Math.PI * 2;
+        const spoke = new THREE.Mesh(geoBox, matSteel);
+        spoke.scale.set(0.055, radius * 2, 0.055);
+        spoke.rotation.z = a;
+        spoke.userData.origMaterial = matSteel;
+        wheelGroup.add(spoke);
+
+        const gx = Math.cos(a) * radius;
+        const gy = Math.sin(a) * radius;
+        const matG = carBodyMats[i % carBodyMats.length];
+        const gondola = new THREE.Mesh(geoBox, matG);
+        gondola.scale.set(0.32, 0.34, 0.46);
+        gondola.position.set(gx, gy, 0);
+        gondola.castShadow = true;
+        gondola.userData.origMaterial = matG;
+        wheelGroup.add(gondola);
+      }
+      group.add(wheelGroup);
+      group.userData.ferrisWheel = wheelGroup;
+    } else if (tile.structure === 'merry_go_round') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      addPart(group, geoBox, matConcrete, 3.4, 0.18, 3.4, 0, 0.13, 0);
+      addPart(group, geoCyl, matGold, 2.55, 0.22, 2.55, 0, 0.32, 0);
+      const carousel = new THREE.Group();
+      carousel.position.set(0, 0.42, 0);
+      const roofH = 1.45 + (lvl - 1) * 0.2;
+      const centerPole = new THREE.Mesh(geoCyl, matGold);
+      centerPole.scale.set(0.36, 1.85, 0.36);
+      centerPole.position.y = 0.92;
+      centerPole.userData.origMaterial = matGold;
+      carousel.add(centerPole);
+      const canopy = new THREE.Mesh(geoConicalRoof, matFireRed);
+      canopy.scale.set(2.55, roofH, 2.55);
+      canopy.position.y = 1.78 + roofH * 0.32;
+      canopy.castShadow = true;
+      canopy.userData.origMaterial = matFireRed;
+      carousel.add(canopy);
+      const rim = new THREE.Mesh(geoTorusRing, matLampWarm);
+      rim.scale.set(1.38, 1.38, 1);
+      rim.rotation.x = Math.PI / 2;
+      rim.position.y = 1.72;
+      rim.userData.origMaterial = matLampWarm;
+      carousel.add(rim);
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        const r = 0.95;
+        const px = Math.cos(a) * r;
+        const pz = Math.sin(a) * r;
+        const pole = new THREE.Mesh(geoCyl, matGold);
+        pole.scale.set(0.06, 1.65, 0.06);
+        pole.position.set(px, 0.85, pz);
+        pole.userData.origMaterial = matGold;
+        carousel.add(pole);
+        const steed = new THREE.Mesh(geoBox, carBodyMats[i % carBodyMats.length]);
+        steed.scale.set(0.24, 0.24, 0.46);
+        steed.position.set(px, 0.52 + (i % 2) * 0.2, pz);
+        steed.rotation.y = a;
+        steed.userData.origMaterial = carBodyMats[i % carBodyMats.length];
+        carousel.add(steed);
+      }
+      group.add(carousel);
+      group.userData.carousel = carousel;
+      addTree(group, -1.3, -1.3, 0.58);
+      addTree(group, 1.3, 1.3, 0.58);
+    } else if (tile.structure === 'sky_tower') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      const h = 7.4 + (lvl - 1) * 1.4;
+      addPart(group, geoBox, matConcrete, 3.45, 0.22, 3.45, 0, 0.14, 0);
+      addPart(group, geoBox, matGlass, 1.9, 0.85, 1.9, 0, 0.65, 0);
+      // Tripod inclined steel-white legs
+      for (let i = 0; i < 3; i++) {
+        const a = (i / 3) * Math.PI * 2;
+        const leg = addPart(group, geoCyl, matWhiteClean, 0.28, h * 0.65, 0.28, Math.cos(a) * 0.52, h * 0.32, Math.sin(a) * 0.52);
+        leg.rotation.z = Math.cos(a) * 0.14;
+        leg.rotation.x = -Math.sin(a) * 0.14;
+      }
+      // Central glass shaft & observation decks
+      addPart(group, geoCyl, matGlass, 0.56, h, 0.56, 0, h * 0.5 + 0.2, 0);
+      addPart(group, geoCyl, matWhiteClean, 2.25, 0.52, 2.25, 0, h * 0.72, 0);
+      const deckRing = addPart(group, geoTorusRing, matNeonCyan, 1.15, 1.15, 1, 0, h * 0.72, 0);
+      deckRing.rotation.x = Math.PI / 2;
+      addPart(group, geoCyl, matGlass, 1.65, 0.45, 1.65, 0, h * 0.86, 0);
+      addPart(group, geoCyl, matWhiteClean, 0.14, 2.35, 0.14, 0, h + 1.1, 0);
+      const beacon = addPart(group, geoSphere, matBeaconRed, 0.28, 0.28, 0.28, 0, h + 2.3, 0);
+      group.userData.beacon = beacon;
+    } else if (tile.structure === 'opera_house') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      const scaleH = 1 + (lvl - 1) * 0.16;
+      addPart(group, geoBox, matConcrete, 3.55, 0.28, 3.55, 0, 0.16, 0);
+      addPart(group, geoBox, matBrick, 2.5, 0.65, 2.7, 0, 0.55, 0);
+      // Iconic soaring curved white sail shells
+      const sails: Array<[number, number, number, number, number]> = [
+        [-0.55, 1.45 * scaleH, -0.4, -0.32, 1.65],
+        [0.45, 1.65 * scaleH, 0.05, -0.26, 1.9],
+        [-0.1, 1.25 * scaleH, 0.65, -0.22, 1.4],
+      ];
+      for (const [sx, sy, sz, tilt, sh] of sails) {
+        const shell = addPart(group, geoSphere, matWhiteClean, 1.45, sh * 1.4, 0.75, sx, sy, sz);
+        shell.rotation.x = tilt;
+        const win = addPart(group, geoBox, matLampWarm, 1.0, sh * 0.55, 0.12, sx, sy - 0.35, sz + 0.28);
+        win.rotation.x = tilt;
+      }
+      addPart(group, geoBox, matWater, 0.9, 0.08, 2.8, 1.25, 0.31, 0);
+    } else if (tile.structure === 'dome_pavilion') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      addPart(group, geoBox, matConcrete, 3.45, 0.2, 3.45, 0, 0.13, 0);
+      addPart(group, geoCyl, matWhiteClean, 2.6, 0.65, 2.6, 0, 0.54, 0);
+      const dome = addPart(group, geoSphere, matGlass, 2.35, 1.85 + (lvl - 1) * 0.25, 2.35, 0, 1.25, 0);
+      dome.castShadow = true;
+      const halo = addPart(group, geoTorusRing, matNeonAmber, 1.22, 1.22, 1, 0, 0.92, 0);
+      halo.rotation.x = Math.PI / 2;
+      addPart(group, geoCyl, matGold, 0.16, 0.95, 0.16, 0, 2.35 + (lvl - 1) * 0.2, 0);
+      addTree(group, -1.3, 1.25, 0.62);
+      addTree(group, 1.3, -1.25, 0.62);
+    } else if (tile.structure === 'clock_tower') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      addPart(group, geoBox, matConcrete, 3.25, 0.22, 3.25, 0, 0.15, 0);
+      const th = 4.6 + (lvl - 1) * 0.9;
+      addPart(group, geoBox, matBrick, 1.35, th, 1.35, 0, th / 2 + 0.22, 0);
+      addPart(group, geoBox, matWhiteClean, 1.48, 1.05, 1.48, 0, th - 0.18, 0);
+      // 4 glowing clock faces
+      addPart(group, geoCyl, matLampWarm, 0.85, 0.1, 0.85, 0, th - 0.15, 0.75).rotation.x = Math.PI / 2;
+      addPart(group, geoCyl, matLampWarm, 0.85, 0.1, 0.85, 0, th - 0.15, -0.75).rotation.x = Math.PI / 2;
+      addPart(group, geoCyl, matLampWarm, 0.85, 0.1, 0.85, 0.75, th - 0.15, 0).rotation.z = Math.PI / 2;
+      addPart(group, geoCyl, matLampWarm, 0.85, 0.1, 0.85, -0.75, th - 0.15, 0).rotation.z = Math.PI / 2;
+      addPart(group, geoCone4, matCopper, 1.65, 1.45, 1.65, 0, th + 1.02, 0);
+      addPart(group, geoCyl, matGold, 0.1, 0.65, 0.1, 0, th + 1.9, 0);
+      addTree(group, -1.15, 1.1, 0.65);
+      addTree(group, 1.15, -1.1, 0.65);
+    } else if (tile.structure === 'flower_garden') {
+      addPart(group, geoBox, matParkLawn, 3.5, 0.16, 3.5, 0, 0.11, 0);
+      addPart(group, geoBox, matConcrete, 0.6, 0.18, 3.4, 0, 0.12, 0);
+      const flowerMats = [matFlowerPink, matFlowerYellow, matFlowerBlue];
+      for (const fx of [-1.05, 1.05]) {
+        for (let r = 0; r < 3; r++) {
+          const fz = -0.95 + r * 0.95;
+          addPart(group, geoBox, flowerMats[(r + (fx > 0 ? 1 : 0)) % flowerMats.length], 0.95, 0.22, 0.58, fx, 0.26, fz);
+        }
+      }
+      addPart(group, geoBox, matTreeTrunk, 0.1, 1.25, 0.1, -0.45, 0.75, 0);
+      addPart(group, geoBox, matTreeTrunk, 0.1, 1.25, 0.1, 0.45, 0.75, 0);
+      addPart(group, geoBox, matTreeTrunk, 1.25, 0.12, 0.8, 0, 1.42, 0);
+      addTree(group, 0, -1.2, 0.62);
+    } else if (tile.structure === 'promenade') {
+      addPart(group, geoBox, matWoodDeck, 3.6, 0.18, 3.6, 0, 0.14, 0);
+      addPart(group, geoBox, matWhiteClean, 3.6, 0.18, 0.1, 0, 0.35, -1.7);
+      addPart(group, geoBox, matWhiteClean, 3.6, 0.18, 0.1, 0, 0.35, 1.7);
+      addPart(group, geoBox, matTreeTrunk, 0.85, 0.2, 0.35, -0.8, 0.32, 0.85);
+      addPart(group, geoBox, matTreeTrunk, 0.85, 0.2, 0.35, 0.8, 0.32, -0.85);
+      addPart(group, geoCyl, matDarkSteel, 0.08, 1.15, 0.08, 0, 0.75, 1.45);
+      addPart(group, geoSphere, matLampWarm, 0.22, 0.22, 0.22, 0, 1.38, 1.45);
+      addTree(group, -1.15, -1.05, 0.65);
+    } else if (tile.structure === 'lighthouse') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      const h = 4.2 + (lvl - 1) * 0.7;
+      addPart(group, geoBox, matCanalStone, 3.2, 0.32, 3.2, 0, 0.2, 0);
+      addPart(group, geoBox, matBrick, 1.5, 0.95, 1.8, -0.6, 0.75, 0.45);
+      addPart(group, geoCyl, matWhiteClean, 1.25, h * 0.45, 1.25, 0.2, h * 0.22 + 0.35, -0.15);
+      addPart(group, geoCyl, matFireRed, 1.08, h * 0.35, 1.08, 0.2, h * 0.58 + 0.35, -0.15);
+      addPart(group, geoCyl, matWhiteClean, 0.94, h * 0.25, 0.94, 0.2, h * 0.86 + 0.35, -0.15);
+      addPart(group, geoCyl, matGlass, 1.02, 0.58, 1.02, 0.2, h + 0.48, -0.15);
+      addPart(group, geoCone4, matFireRed, 1.22, 0.68, 1.22, 0.2, h + 1.08, -0.15);
+      const beamRotor = new THREE.Group();
+      beamRotor.position.set(0.2, h + 0.48, -0.15);
+      const beamCone = new THREE.Mesh(geoConePine, matLightBeam);
+      beamCone.scale.set(2.4, 6.2, 2.4);
+      beamCone.rotation.z = -Math.PI / 2;
+      beamCone.position.set(3.2, 0, 0);
+      beamCone.userData.origMaterial = matLightBeam;
+      beamRotor.add(beamCone);
+      group.add(beamRotor);
+      group.userData.lighthouseBeam = beamRotor;
+    } else if (tile.structure === 'waterbus_stop') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      addPart(group, geoBox, matWoodDeck, 3.65, 0.22, 3.65, 0, 0.16, 0);
+      addPart(group, geoBox, matPoliceBlue, 2.6, 1.15 + (lvl - 1) * 0.25, 0.9, 0, 0.78, -1.1);
+      addPart(group, geoBox, matGlass, 2.8, 0.14, 1.5, 0, 1.48 + (lvl - 1) * 0.25, -0.55);
+      addPart(group, geoBox, matNeonCyan, 2.3, 0.18, 0.12, 0, 1.62 + (lvl - 1) * 0.25, 0.12);
+      // Bollards + waiting passengers representing queue
+      addPart(group, geoCyl, matGold, 0.18, 0.42, 0.18, -1.45, 0.42, 1.45);
+      addPart(group, geoCyl, matGold, 0.18, 0.42, 0.18, 1.45, 0.42, 1.45);
+      const qShow = Math.max(0, Math.min(8, queueCount));
+      for (let q = 0; q < qShow; q++) {
+        const qx = -1.1 + (q % 4) * 0.72;
+        const qz = 0.45 + Math.floor(q / 4) * 0.62;
+        addPart(group, geoBox, carBodyMats[q % carBodyMats.length], 0.18, 0.36, 0.18, qx, 0.46, qz);
+        addPart(group, geoSphere, matLampWarm, 0.13, 0.13, 0.13, qx, 0.7, qz);
+      }
+    } else if (tile.structure === 'subway_station' || tile.structure === 'interchange_station') {
+      const isXfer = tile.structure === 'interchange_station';
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      addPart(group, geoBox, matConcrete, 3.6, 0.2, 3.6, 0, 0.14, 0);
+      addPart(group, geoBox, matDarkConcrete, 2.4, 0.12, 2.4, 0, 0.24, 0);
+      addPart(group, geoBox, matGlass, isXfer ? 3.2 : 2.5, 1.45 + (lvl - 1) * 0.25, isXfer ? 2.4 : 1.75, 0, 0.96, 0);
+      addPart(group, geoBox, isXfer ? matNeonAmber : matPoliceBlue, isXfer ? 3.32 : 2.6, 0.22, isXfer ? 2.5 : 1.85, 0, 1.76 + (lvl - 1) * 0.25, 0);
+      addPart(group, geoBox, matNeonCyan, 1.8, 0.22, 0.14, 0, 1.98 + (lvl - 1) * 0.25, 0.95);
+      if (isXfer) {
+        addPart(group, geoCyl, matGold, 0.22, 2.5, 0.22, -1.25, 1.35, 1.15);
+        addPart(group, geoSphere, matNeonCyan, 0.36, 0.36, 0.36, -1.25, 2.68, 1.15);
+      }
+    } else if (tile.structure === 'airport') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      addPart(group, geoBox, matDarkConcrete, 3.7, 0.18, 3.7, 0, 0.13, 0);
+      // Runway strip & markings
+      addPart(group, geoBox, matElevAsphalt, 3.65, 0.08, 1.35, 0, 0.22, 0.95);
+      for (const rx of [-1.2, -0.4, 0.4, 1.2]) {
+        addPart(group, geoBox, matWhiteClean, 0.42, 0.04, 0.12, rx, 0.27, 0.95);
+      }
+      // Terminal concourse + control tower
+      addPart(group, geoBox, matGlass, 2.2, 1.25 + (lvl - 1) * 0.25, 1.25, -0.55, 0.82, -0.95);
+      addPart(group, geoBox, matWhiteClean, 2.32, 0.16, 1.35, -0.55, 1.5 + (lvl - 1) * 0.25, -0.95);
+      const twH = 3.6 + (lvl - 1) * 0.6;
+      addPart(group, geoCyl, matConcrete, 0.56, twH, 0.56, 1.15, twH / 2 + 0.18, -1.05);
+      addPart(group, geoCyl, matGlass, 1.05, 0.52, 1.05, 1.15, twH + 0.38, -1.05);
+      const beacon = addPart(group, geoBox, matBeaconRed, 0.22, 0.22, 0.22, 1.15, twH + 0.78, -1.05);
+      group.userData.beacon = beacon;
+      // Parked regional jet
+      addPart(group, geoBox, matWhiteClean, 1.35, 0.28, 0.28, 0, 0.42, 0.95);
+      addPart(group, geoBox, matPoliceBlue, 0.35, 0.06, 1.25, 0.1, 0.4, 0.95);
+    } else if (tile.structure === 'heliport') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      addPart(group, geoBox, matDarkConcrete, 3.5, 0.22, 3.5, 0, 0.15, 0);
+      addPart(group, geoCyl, matElevAsphalt, 2.8, 0.26, 2.8, 0, 0.28, 0);
+      // H markings
+      addPart(group, geoBox, matNeonAmber, 0.24, 0.05, 1.4, -0.45, 0.43, 0);
+      addPart(group, geoBox, matNeonAmber, 0.24, 0.05, 1.4, 0.45, 0.43, 0);
+      addPart(group, geoBox, matNeonAmber, 0.9, 0.05, 0.24, 0, 0.43, 0);
+      for (const [lx, lz] of [[-1.35, -1.35], [1.35, -1.35], [-1.35, 1.35], [1.35, 1.35]]) {
+        addPart(group, geoSphere, matBeaconBlue, 0.18, 0.18, 0.18, lx, 0.34, lz);
+      }
+      if (lvl >= 2) {
+        addPart(group, geoBox, matGlass, 1.2, 0.85, 0.9, -1.05, 0.65, -1.15);
+      }
+      // Mini parked heli
+      addPart(group, geoBox, matFireRed, 0.46, 0.36, 0.95, 0, 0.64, 0);
+      const padRotor = addPart(group, geoBox, matSteel, 1.55, 0.05, 0.1, 0, 0.9, 0);
+      group.userData.rotor = padRotor;
+    } else if (tile.structure === 'cruise_pier') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      addPart(group, geoBox, matWoodDeck, 3.6, 0.26, 3.6, 0, 0.18, 0);
+      addPart(group, geoBox, matGlass, 2.8, 1.35 + (lvl - 1) * 0.25, 1.15, 0, 0.92, -1.05);
+      addPart(group, geoBox, matWhiteClean, 3.0, 0.22, 1.3, 0, 1.65 + (lvl - 1) * 0.25, -1.05);
+      // Docked white luxury cruise ship alongside pier
+      addPart(group, geoBox, matWhiteClean, 3.4, 0.62, 1.05, 0, 0.48, 0.95);
+      addPart(group, geoBox, matGlass, 2.8, 0.45, 0.86, 0, 0.98, 0.95);
+      addPart(group, geoBox, matWhiteClean, 2.2, 0.38, 0.72, 0, 1.36, 0.95);
+      addPart(group, geoCyl, matFireRed, 0.28, 0.56, 0.28, -0.5, 1.72, 0.95);
+      addPart(group, geoBox, matNeonCyan, 2.9, 0.1, 0.92, 0, 1.18, 0.95);
+    } else if (tile.structure === 'fishing_harbor') {
+      addPart(group, geoBox, matWoodDeck, 3.55, 0.22, 3.55, 0, 0.16, 0);
+      addPart(group, geoBox, matCorrugated, 1.9, 1.15, 1.4, -0.65, 0.82, -0.85);
+      addPart(group, geoBox, matPoliceBlue, 2.0, 0.2, 1.5, -0.65, 1.48, -0.85);
+      // Harbor crane & trawler boat
+      addPart(group, geoBox, matGold, 0.22, 1.75, 0.22, 1.05, 1.05, -0.6);
+      addPart(group, geoBox, matGold, 1.1, 0.16, 0.16, 0.75, 1.88, -0.1);
+      addPart(group, geoBox, matFireRed, 1.45, 0.34, 0.72, 0.35, 0.36, 1.05);
+      addPart(group, geoBox, matWhiteClean, 0.55, 0.36, 0.55, 0.15, 0.66, 1.05);
+    } else if (tile.structure === 'food_stall_street') {
+      addPart(group, geoBox, matConcrete, 3.55, 0.18, 3.55, 0, 0.13, 0);
+      for (let k = 0; k < 3; k++) {
+        const sx = -1.1 + k * 1.1;
+        addPart(group, geoBox, matWoodDeck, 0.85, 1.25, 1.5, sx, 0.8, -0.25);
+        addPart(group, geoBox, awningMats[k % awningMats.length], 0.95, 0.18, 0.65, sx, 1.38, 0.55);
+        addPart(group, geoSphere, matLampWarm, 0.2, 0.22, 0.2, sx, 1.68, 0.45);
+      }
+      addPart(group, geoBox, matTreeTrunk, 0.65, 0.25, 0.55, -0.8, 0.32, 1.15);
+      addPart(group, geoBox, matTreeTrunk, 0.65, 0.25, 0.55, 0.8, 0.32, 1.15);
+    } else if (tile.structure === 'gallery_street') {
+      addPart(group, geoBox, matConcrete, 3.55, 0.18, 3.55, 0, 0.13, 0);
+      addPart(group, geoBox, matWhiteClean, 2.9, 1.65, 1.75, 0, 1.02, -0.45);
+      addPart(group, geoBox, matGlass, 2.5, 1.05, 0.14, 0, 0.85, 0.46);
+      addPart(group, geoBox, matCopper, 0.55, 1.15, 0.55, -0.95, 0.82, 1.05);
+      addPart(group, geoBox, matNeonAmber, 0.45, 0.85, 0.45, 0.95, 0.68, 1.05);
+      addPart(group, geoBox, matNeonCyan, 2.4, 0.16, 0.14, 0, 1.92, 0.42);
+    } else if (tile.structure === 'sightseeing_bus_stop') {
+      addPart(group, geoBox, matConcrete, 3.5, 0.16, 3.5, 0, 0.12, 0);
+      addPart(group, geoBox, matFireRed, 2.4, 1.25, 0.85, 0, 0.8, -0.9);
+      addPart(group, geoBox, matGold, 2.55, 0.16, 1.1, 0, 1.5, -0.8);
+      // Parked red double-decker tour bus
+      addPart(group, geoBox, matFireRed, 1.75, 0.82, 0.68, 0, 0.62, 0.65);
+      addPart(group, geoBox, matGlass, 1.6, 0.32, 0.64, 0, 1.15, 0.65);
+    } else if (tile.structure === 'wedding_venue') {
+      const lvl = Math.max(1, Math.min(3, tile.level || 1));
+      addPart(group, geoBox, matWhiteClean, 3.55, 0.22, 3.55, 0, 0.15, 0);
+      // Harbor chapel + spire
+      addPart(group, geoBox, matWhiteClean, 2.1, 1.95 + (lvl - 1) * 0.35, 1.6, -0.55, 1.18, -0.65);
+      addPart(group, geoCone4, matGold, 1.05, 1.25, 1.05, -0.55, 2.85 + (lvl - 1) * 0.35, -0.65);
+      addPart(group, geoBox, matFlowerPink, 1.25, 0.22, 0.35, -0.55, 0.38, 0.45);
+      // Ceremonial wedding ship docked at quay
+      const shipGroup = new THREE.Group();
+      addPart(shipGroup, geoBox, matWhiteClean, 1.35, 0.45, 2.6, 1.1, 0.46, 0.15);
+      addPart(shipGroup, geoBox, weddingActive ? matLampWarm : matGlass, 0.95, 0.36, 1.5, 1.1, 0.86, 0.15);
+      addPart(shipGroup, geoBox, weddingActive ? matNeonAmber : matFlowerPink, 1.42, 0.14, 2.68, 1.1, 0.72, 0.15);
+      group.add(shipGroup);
+      group.userData.weddingShip = shipGroup;
+      addTree(group, -1.35, 1.25, 0.65);
+    } else if (tile.structure === 'campaign_stage') {
+      addPart(group, geoBox, matConcrete, 3.5, 0.18, 3.5, 0, 0.13, 0);
+      addPart(group, geoBox, matPoliceBlue, 2.5, 0.48, 1.8, 0, 0.42, -0.3);
+      addPart(group, geoBox, matFireRed, 2.6, 0.18, 0.16, 0, 0.72, 0.62);
+      addPart(group, geoCyl, matSteel, 0.1, 1.75, 0.1, -1.15, 1.1, -1.05);
+      addPart(group, geoCyl, matSteel, 0.1, 1.75, 0.1, 1.15, 1.1, -1.05);
+      addPart(group, geoBox, matLampWarm, 2.5, 0.25, 0.16, 0, 2.05, -1.05);
+      addPart(group, geoBox, matGold, 0.42, 0.68, 0.42, 0, 0.92, 0.1);
     }
 
     return group;
@@ -1029,7 +1981,6 @@ export function createModelFactory(textures: ProceduralTextureCache): ModelFacto
     const bodyMat = isCityBus ? matBusBody : isDeliveryVan ? vanBodyMat : carBodyMats[colorIndex % carBodyMats.length];
 
     if (isCityBus) {
-      // Municipal City Bus (longer body, panoramic windows, cream roof)
       addPart(car, geoBox, matDarkSteel, 0.54, 0.14, 1.38, 0, 0.14, 0);
       addPart(car, geoBox, bodyMat, 0.56, 0.34, 1.34, 0, 0.36, 0);
       addPart(car, geoBox, matWindshield, 0.52, 0.2, 1.22, 0, 0.56, 0);
@@ -1051,20 +2002,17 @@ export function createModelFactory(textures: ProceduralTextureCache): ModelFacto
     }
 
     if (isDeliveryVan) {
-      // Urban delivery box van / service truck
       addPart(car, geoBox, matDarkSteel, 0.5, 0.14, 1.08, 0, 0.14, 0);
       addPart(car, geoBox, bodyMat, 0.52, 0.44, 0.72, 0, 0.42, -0.18);
       addPart(car, geoBox, matPoliceBlue, 0.5, 0.26, 0.32, 0, 0.3, 0.35);
       addPart(car, geoBox, matWindshield, 0.44, 0.16, 0.08, 0, 0.36, 0.49);
     } else {
-      // Realistic clearcoat passenger sedan / SUV
       addPart(car, geoBox, matDarkSteel, 0.48, 0.1, 0.96, 0, 0.12, 0);
       addPart(car, geoBox, bodyMat, 0.5, 0.22, 0.94, 0, 0.22, 0);
       addPart(car, geoBox, matWindshield, 0.42, 0.18, 0.48, 0, 0.4, -0.04);
       addPart(car, geoBox, bodyMat, 0.41, 0.05, 0.34, 0, 0.5, -0.05);
     }
 
-    // Warm glowing front headlights (+Z) & glowing red rear brake lights (-Z)
     addPart(car, geoBox, matHeadlight, 0.1, 0.06, 0.04, -0.16, 0.22, 0.48);
     addPart(car, geoBox, matHeadlight, 0.1, 0.06, 0.04, 0.16, 0.22, 0.48);
     const brakeL = addPart(car, geoBox, matBrakeIdle, 0.12, 0.07, 0.04, -0.16, 0.23, -0.49);
@@ -1082,6 +2030,72 @@ export function createModelFactory(textures: ProceduralTextureCache): ModelFacto
     return car;
   };
 
+  const createTrainMesh = (carCount: number, colorIndex: number, colorHexOverride?: number): THREE.Group => {
+    const train = new THREE.Group();
+    const livery =
+      colorHexOverride !== undefined
+        ? trackMat(new THREE.MeshStandardMaterial({ color: colorHexOverride, emissive: colorHexOverride, emissiveIntensity: 0.45, roughness: 0.25 }))
+        : trainLiveryMats[colorIndex % trainLiveryMats.length];
+    const cars: THREE.Group[] = [];
+    const totalCars = Math.max(2, Math.min(4, carCount));
+
+    for (let i = 0; i < totalCars; i++) {
+      const car = new THREE.Group();
+      const isLead = i === 0;
+      addPart(car, geoBox, matDarkSteel, 0.62, 0.16, 1.92, 0, 0.12, 0);
+      addPart(car, geoBox, matWhiteClean, 0.66, 0.46, 1.88, 0, 0.44, 0);
+      addPart(car, geoBox, livery, 0.68, 0.14, 1.9, 0, 0.34, 0);
+      addPart(car, geoBox, matWindshield, 0.68, 0.18, 1.56, 0, 0.5, 0);
+      addPart(car, geoBox, matSteel, 0.56, 0.08, 1.7, 0, 0.7, 0);
+      if (isLead) {
+        addPart(car, geoBox, matHeadlight, 0.14, 0.1, 0.06, -0.18, 0.28, 0.96);
+        addPart(car, geoBox, matHeadlight, 0.14, 0.1, 0.06, 0.18, 0.28, 0.96);
+        addPart(car, geoBox, matWindshield, 0.56, 0.2, 0.08, 0, 0.48, 0.94);
+      }
+      cars.push(car);
+      train.add(car);
+    }
+    train.userData.cars = cars;
+    return train;
+  };
+
+  const createWaterbusMesh = (): THREE.Group => {
+    const wb = new THREE.Group();
+    addPart(wb, geoBox, matWhiteClean, 0.92, 0.34, 2.15, 0, 0.18, 0);
+    addPart(wb, geoBox, matPoliceBlue, 0.96, 0.12, 2.2, 0, 0.28, 0);
+    addPart(wb, geoBox, matGlass, 0.78, 0.38, 1.38, 0, 0.54, 0.05);
+    addPart(wb, geoBox, matWhiteClean, 0.8, 0.08, 1.44, 0, 0.76, 0.05);
+    addPart(wb, geoBox, matNeonCyan, 0.82, 0.08, 0.12, 0, 0.82, 0.74);
+    addPart(wb, geoBox, matHeadlight, 0.16, 0.08, 0.06, 0, 0.32, 1.08);
+    return wb;
+  };
+
+  const createAirplaneMesh = (): THREE.Group => {
+    const plane = new THREE.Group();
+    addPart(plane, geoBox, matWhiteClean, 0.42, 0.38, 2.6, 0, 0, 0);
+    addPart(plane, geoBox, matPoliceBlue, 2.9, 0.08, 0.65, 0, 0, 0.15);
+    addPart(plane, geoBox, matFireRed, 0.08, 0.68, 0.42, 0, 0.4, -1.05);
+    addPart(plane, geoBox, matPoliceBlue, 0.95, 0.06, 0.32, 0, 0.1, -1.05);
+    addPart(plane, geoBox, matBeaconRed, 0.12, 0.12, 0.12, 1.4, 0.04, 0.15);
+    addPart(plane, geoBox, matSignalGreen, 0.12, 0.12, 0.12, -1.4, 0.04, 0.15);
+    return plane;
+  };
+
+  const createHelicopterMesh = (): THREE.Group => {
+    const heli = new THREE.Group();
+    addPart(heli, geoBox, matFireRed, 0.56, 0.48, 1.45, 0, 0, 0.1);
+    addPart(heli, geoBox, matGlass, 0.48, 0.34, 0.62, 0, 0.05, 0.55);
+    addPart(heli, geoBox, matWhiteClean, 0.16, 0.16, 1.25, 0, 0.08, -0.95);
+    addPart(heli, geoBox, matGold, 0.08, 0.4, 0.14, 0, 0.28, -1.48);
+    const rotor = new THREE.Group();
+    rotor.position.set(0, 0.36, 0.1);
+    addPart(rotor, geoBox, matSteel, 2.4, 0.04, 0.12, 0, 0, 0);
+    addPart(rotor, geoBox, matSteel, 0.12, 0.04, 2.4, 0, 0, 0);
+    heli.add(rotor);
+    heli.userData.rotor = rotor;
+    return heli;
+  };
+
   const createGhostMesh: ModelFactory['createGhostMesh'] = (kind) => {
     const group = new THREE.Group();
     const isDelete = kind === 'bulldoze' || kind === 'dezone';
@@ -1094,7 +2108,9 @@ export function createModelFactory(textures: ProceduralTextureCache): ModelFacto
             ? 0xeab308
             : isDelete
               ? 0xef4444
-              : 0x38bdf8;
+              : kind === 'rail_track'
+                ? 0xf59e0b
+                : 0x38bdf8;
     const ghostMat = new THREE.MeshBasicMaterial({
       color,
       transparent: true,
@@ -1102,7 +2118,17 @@ export function createModelFactory(textures: ProceduralTextureCache): ModelFacto
       depthWrite: false,
     });
     const base = new THREE.Mesh(geoBox, ghostMat);
-    const h = kind === 'road' || kind.startsWith('zone_') || isDelete ? 0.18 : 2.2;
+    const isFlat =
+      kind === 'road' ||
+      kind === 'rail_track' ||
+      kind === 'canal_dig' ||
+      kind === 'subway_tunnel' ||
+      kind === 'promenade' ||
+      kind === 'flower_garden' ||
+      kind.startsWith('zone_') ||
+      kind.startsWith('terrain_') ||
+      isDelete;
+    const h = isFlat ? 0.18 : 2.2;
     base.scale.set(TILE_SIZE * 0.92, h, TILE_SIZE * 0.92);
     base.position.y = h / 2 + 0.03;
     group.add(base);
@@ -1115,31 +2141,51 @@ export function createModelFactory(textures: ProceduralTextureCache): ModelFacto
   const matWarnWater = trackMat(
     new THREE.SpriteMaterial({ map: textures.waterWarnMap, transparent: true, depthTest: false }),
   );
+  const matWarnWaste = trackMat(
+    new THREE.SpriteMaterial({ map: textures.wasteWarnMap, transparent: true, depthTest: false }),
+  );
+  const matWarnAngry = trackMat(
+    new THREE.SpriteMaterial({ map: textures.angryWarnMap, transparent: true, depthTest: false }),
+  );
 
-  const createWarningSprites = (hasPowerIssue: boolean, hasWaterIssue: boolean): THREE.Group => {
+  const createWarningSprites = (
+    hasPowerIssue: boolean,
+    hasWaterIssue: boolean,
+    hasWasteIssue = false,
+    hasDissatIssue = false,
+  ): THREE.Group => {
     const group = new THREE.Group();
-    if (hasPowerIssue) {
-      const sp = new THREE.Sprite(matWarnPower);
-      sp.scale.set(1.25, 1.25, 1);
-      sp.position.set(hasWaterIssue ? -0.65 : 0, 0, 0);
-      sp.renderOrder = 20;
-      group.add(sp);
-    }
-    if (hasWaterIssue) {
-      const sp = new THREE.Sprite(matWarnWater);
-      sp.scale.set(1.25, 1.25, 1);
-      sp.position.set(hasPowerIssue ? 0.65 : 0, 0, 0);
+    const mats: THREE.SpriteMaterial[] = [];
+    if (hasPowerIssue) mats.push(matWarnPower);
+    if (hasWaterIssue) mats.push(matWarnWater);
+    if (hasWasteIssue) mats.push(matWarnWaste);
+    if (hasDissatIssue) mats.push(matWarnAngry);
+
+    const n = mats.length;
+    for (let i = 0; i < n; i++) {
+      const sp = new THREE.Sprite(mats[i]);
+      sp.scale.set(1.15, 1.15, 1);
+      sp.position.set((i - (n - 1) / 2) * 1.12, 0, 0);
       sp.renderOrder = 20;
       group.add(sp);
     }
     return group;
   };
 
-  const applyVisualMode = (group: THREE.Group, tile: TileState, mode: InfoViewMode, showConduits = false) => {
-    const conduitVisible = mode === 'utility' || showConduits;
+  const applyVisualMode = (
+    group: THREE.Group,
+    tile: TileState,
+    mode: InfoViewMode,
+    showConduits = false,
+    showSubway = false,
+  ) => {
+    const conduitVisible = mode === 'utility' || mode === 'underground' || showConduits;
+    const subwayVisible = mode === 'underground' || showSubway;
     group.children.forEach((child) => {
       if (child.userData.isConduitGroup) {
         child.visible = conduitVisible;
+      } else if (child.userData.isSubwayGroup) {
+        child.visible = subwayVisible;
       }
     });
 
@@ -1156,6 +2202,8 @@ export function createModelFactory(textures: ProceduralTextureCache): ModelFacto
 
       if (mode === 'normal') {
         obj.material = orig;
+      } else if (mode === 'underground') {
+        obj.material = matSurfaceXray;
       } else if (mode === 'utility') {
         if (obj.userData.isElevatedDeck && tile.elevatedRoad) {
           const ok = tile.elevatedRoad.connectedToPowerGrid && tile.elevatedRoad.connectedToWaterGrid;
@@ -1196,6 +2244,10 @@ export function createModelFactory(textures: ProceduralTextureCache): ModelFacto
     createTileMeshGroup,
     disposeGroupGeometries,
     createCarMesh,
+    createTrainMesh,
+    createWaterbusMesh,
+    createAirplaneMesh,
+    createHelicopterMesh,
     createGhostMesh,
     createWarningSprites,
     applyVisualMode,

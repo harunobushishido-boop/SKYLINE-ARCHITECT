@@ -3,10 +3,16 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
+  WATERBUS_SPD,
+  WALK_SPEED,
+} from '../sim/constants';
+import {
+  CarRoute,
   CityState,
   GRID_SIZE,
   GameScreenState,
   InfoViewMode,
+  LayerMode,
   RoadElevation,
   SECTOR_COUNT,
   SECTOR_SIZE,
@@ -19,6 +25,7 @@ import {
 import {
   GridCoord,
   WATER_LEVEL,
+  canMergeBuildings,
   computeLinePath,
   computeRectCoords,
   getRoadCostForElevation,
@@ -32,6 +39,14 @@ import {
   previewToolCost,
   worldToGrid,
 } from '../sim/engine';
+import {
+  canDigCanalAt,
+  computeCanalMask,
+  computeSubwayMask,
+  hasCruisePierBuilt,
+  isOceanAdjacentLand,
+  isWaterAdjacentLand,
+} from '../sim/systems12';
 import { createProceduralTextures } from './textures';
 import { createModelFactory } from './models';
 import {
@@ -41,16 +56,49 @@ import {
   sampleTileRoadSurfaceY,
 } from './roadGeometry';
 
+export type MobileTouchMode = 'build' | 'pan';
+
+export type CameraViewMode =
+  | 'orbit'
+  | 'waterbus_pov'
+  | 'follow_citizen'
+  | 'follow_student'
+  | 'fireworks_heli_pov';
+
+export interface CityViewportHandle {
+  captureNightPhoto: () => string | null;
+}
+
+export interface CameraStepAction {
+  id: number;
+  type: 'zoomIn' | 'zoomOut' | 'rotateLeft' | 'rotateRight';
+}
+
+export interface CameraOverridePose {
+  position: [number, number, number];
+  target: [number, number, number];
+}
+
 interface CityViewportProps {
   cityState: CityState;
   screenState: GameScreenState;
   activeTool: ToolId;
   roadElevation: RoadElevation;
+  layerMode?: LayerMode;
   embedUtilities: boolean;
   infoView: InfoViewMode;
   timeOfDay: TimeOfDayMode;
   selectedTile: GridCoord | null;
+  mergeFirstTile?: GridCoord | null;
+  cameraViewMode?: CameraViewMode;
   cameraResetTrigger: number;
+  mobileTouchMode?: MobileTouchMode;
+  cameraAction?: CameraStepAction | null;
+  preserveDrawingBuffer?: boolean;
+  interactive?: boolean;
+  cameraOverride?: CameraOverridePose | null;
+  onCanvasReady?: (canvas: HTMLCanvasElement | null) => void;
+  onViewportReady?: (handle: CityViewportHandle | null) => void;
   onApplyTool: (tool: ToolId, coords: GridCoord[]) => void;
   onSelectTile: (coord: GridCoord | null) => void;
 }
@@ -79,23 +127,58 @@ interface SmokeParticle {
 }
 
 interface CarAgent {
-  routeIdx: number;
+  route: CarRoute;
+  pendingRoute: CarRoute | null;
+  routeKey: string;
   progress: number;
+  dwellTimer: number;
+  dwellDoneTurnaround: boolean;
+  isExtra: boolean;
   mesh: THREE.Group;
   laneSign: number;
 }
 
+interface TrainAgent {
+  routeIdx: number;
+  progress: number;
+  mesh: THREE.Group;
+  cars: THREE.Group[];
+  speed: number;
+}
+
+interface WaterbusAgent {
+  routeIdx: number;
+  progress: number;
+  direction: number;
+  mesh: THREE.Group;
+  speed: number;
+}
+
+interface SubwayAgent {
+  routeIdx: number;
+  progress: number;
+  mesh: THREE.Group;
+  cars: THREE.Group[];
+  speed: number;
+}
+
 const _vec3 = new THREE.Vector3();
 const _vec3B = new THREE.Vector3();
+const _vec3C = new THREE.Vector3();
 const _mat4 = new THREE.Matrix4();
 const _quat = new THREE.Quaternion();
 const _euler = new THREE.Euler();
 const _scaleVec = new THREE.Vector3();
 const _color = new THREE.Color();
+const _upAxis = new THREE.Vector3(0, 1, 0);
 const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
 const MAX_SMOKE = 140;
 const MAX_GHOSTS = 220;
+const MAX_RAIN = 260;
+const MAX_FIREWORKS = 180;
+const MAX_WAKE = 64;
+const FIREWORK_COLORS = [0xf43f5e, 0xfbbf24, 0x38bdf8, 0xa855f7, 0x34d399, 0xf97316];
 
 const DIRS_4: GridCoord[] = [
   { x: 0, z: -1 },
@@ -127,16 +210,32 @@ export const CityViewport: React.FC<CityViewportProps> = ({
   screenState,
   activeTool,
   roadElevation,
+  layerMode = 'ground',
   embedUtilities,
   infoView,
   timeOfDay,
   selectedTile,
+  mergeFirstTile = null,
+  cameraViewMode = 'orbit',
   cameraResetTrigger,
+  mobileTouchMode = 'build',
+  cameraAction = null,
+  preserveDrawingBuffer = false,
+  interactive = true,
+  cameraOverride = null,
+  onCanvasReady,
+  onViewportReady,
   onApplyTool,
   onSelectTile,
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [hoverInfo, setHoverInfo] = useState<HoverPreviewInfo | null>(null);
+  const [lineAnchor, setLineAnchor] = useState<GridCoord | null>(null);
+  const lineAnchorRef = useRef<GridCoord | null>(null);
+  const setLineAnchorState = (coord: GridCoord | null) => {
+    lineAnchorRef.current = coord;
+    setLineAnchor(coord);
+  };
 
   const cityRef = useRef(cityState);
   cityRef.current = cityState;
@@ -146,6 +245,8 @@ export const CityViewport: React.FC<CityViewportProps> = ({
   toolRef.current = activeTool;
   const roadElevRef = useRef(roadElevation);
   roadElevRef.current = roadElevation;
+  const layerModeRef = useRef<LayerMode>(layerMode);
+  layerModeRef.current = layerMode;
   const embedUtilRef = useRef(embedUtilities);
   embedUtilRef.current = embedUtilities;
   const infoViewRef = useRef(infoView);
@@ -154,11 +255,26 @@ export const CityViewport: React.FC<CityViewportProps> = ({
   timeOfDayRef.current = timeOfDay;
   const selectedTileRef = useRef(selectedTile);
   selectedTileRef.current = selectedTile;
+  const mergeFirstTileRef = useRef<GridCoord | null>(mergeFirstTile);
+  mergeFirstTileRef.current = mergeFirstTile;
+  const cameraViewModeRef = useRef<CameraViewMode>(cameraViewMode);
+  cameraViewModeRef.current = cameraViewMode;
+  const mobileTouchModeRef = useRef<MobileTouchMode>(mobileTouchMode);
+  mobileTouchModeRef.current = mobileTouchMode;
+  const interactiveRef = useRef<boolean>(interactive);
+  interactiveRef.current = interactive;
+  const cameraOverrideRef = useRef<CameraOverridePose | null>(cameraOverride);
+  cameraOverrideRef.current = cameraOverride;
+  const onCanvasReadyRef = useRef(onCanvasReady);
+  onCanvasReadyRef.current = onCanvasReady;
+  const onViewportReadyRef = useRef(onViewportReady);
+  onViewportReadyRef.current = onViewportReady;
   const onApplyRef = useRef(onApplyTool);
   onApplyRef.current = onApplyTool;
   const onSelectRef = useRef(onSelectTile);
   onSelectRef.current = onSelectTile;
   const resetCamRef = useRef(false);
+  const pendingCamActionsRef = useRef<CameraStepAction['type'][]>([]);
 
   useEffect(() => {
     if (cameraResetTrigger > 0) {
@@ -167,8 +283,18 @@ export const CityViewport: React.FC<CityViewportProps> = ({
   }, [cameraResetTrigger]);
 
   useEffect(() => {
+    if (cameraAction) {
+      pendingCamActionsRef.current.push(cameraAction.type);
+    }
+  }, [cameraAction]);
+
+  useEffect(() => {
     setHoverInfo(null);
-  }, [activeTool, roadElevation, embedUtilities, infoView, screenState]);
+  }, [activeTool, roadElevation, embedUtilities, infoView, screenState, mobileTouchMode]);
+
+  useEffect(() => {
+    setLineAnchorState(null);
+  }, [activeTool, roadElevation, screenState]);
 
   useEffect(() => {
     const container = mountRef.current;
@@ -191,6 +317,7 @@ export const CityViewport: React.FC<CityViewportProps> = ({
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl,
       powerPreference: 'high-performance',
+      preserveDrawingBuffer,
     });
     renderer.setSize(width, height);
     renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
@@ -202,7 +329,9 @@ export const CityViewport: React.FC<CityViewportProps> = ({
     renderer.domElement.style.display = 'block';
     renderer.domElement.style.width = '100%';
     renderer.domElement.style.height = '100%';
+    renderer.domElement.style.touchAction = 'none';
     container.appendChild(renderer.domElement);
+    onCanvasReadyRef.current?.(renderer.domElement);
 
     const scene = new THREE.Scene();
     const skyHorizonColor = new THREE.Color(0xd7e7f4);
@@ -284,13 +413,14 @@ export const CityViewport: React.FC<CityViewportProps> = ({
       pmremGenerator.dispose();
     }
 
-    const camera = new THREE.PerspectiveCamera(44, width / height, 0.5, 560);
+    const initialAspect = width / Math.max(1, height);
+    const camera = new THREE.PerspectiveCamera(initialAspect < 0.8 ? 50 : 44, initialAspect, 0.5, 560);
     camera.position.set(48, 30, 52);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.08;
-    controls.minDistance = 18;
+    controls.minDistance = 14;
     controls.maxDistance = 185;
     controls.minPolarAngle = 0.24;
     controls.maxPolarAngle = Math.PI / 2 - 0.1;
@@ -299,6 +429,10 @@ export const CityViewport: React.FC<CityViewportProps> = ({
       LEFT: null as unknown as THREE.MOUSE,
       MIDDLE: THREE.MOUSE.PAN,
       RIGHT: THREE.MOUSE.ROTATE,
+    };
+    controls.touches = {
+      ONE: null as unknown as THREE.TOUCH,
+      TWO: THREE.TOUCH.DOLLY_PAN,
     };
     controls.target.set(0, 1.5, 0);
     controls.update();
@@ -385,7 +519,11 @@ export const CityViewport: React.FC<CityViewportProps> = ({
       for (let i = 0; i < posAttr.count; i++) {
         const vx = posAttr.getX(i);
         const vz = posAttr.getZ(i);
-        const h = sampleSmoothTerrainHeight(state.grid, vx, vz);
+        let h = sampleSmoothTerrainHeight(state.grid, vx, vz);
+        const gCoord = worldToGrid(vx, vz);
+        if (gCoord && state.grid[gCoord.z][gCoord.x].hasCanal) {
+          h = WATER_LEVEL - 0.55;
+        }
         posAttr.setY(i, h);
 
         if (h <= WATER_LEVEL - 0.15) {
@@ -728,6 +866,30 @@ export const CityViewport: React.FC<CityViewportProps> = ({
     selectGroup.add(selectOutline);
     scene.add(selectGroup);
 
+    // 6b. 2-Step Horizontal Merge Highlight Group (1st Gold + Left/Right Emerald Candidates)
+    const mergeHighlightGroup = new THREE.Group();
+    mergeHighlightGroup.visible = false;
+    const mergeFirstMat = new THREE.MeshBasicMaterial({
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+    });
+    const mergeCandMat = new THREE.MeshBasicMaterial({
+      color: 0x10b981,
+      transparent: true,
+      opacity: 0.36,
+      depthWrite: false,
+    });
+    const mergeFirstPad = new THREE.Mesh(selectPadGeo, mergeFirstMat);
+    const mergeLeftPad = new THREE.Mesh(selectPadGeo, mergeCandMat);
+    const mergeRightPad = new THREE.Mesh(selectPadGeo, mergeCandMat);
+    const mergeFirstEdge = new THREE.LineSegments(selectBoxGeo, new THREE.LineBasicMaterial({ color: 0xfef08a }));
+    const mergeLeftEdge = new THREE.LineSegments(selectBoxGeo, new THREE.LineBasicMaterial({ color: 0x34d399 }));
+    const mergeRightEdge = new THREE.LineSegments(selectBoxGeo, new THREE.LineBasicMaterial({ color: 0x34d399 }));
+    mergeHighlightGroup.add(mergeFirstPad, mergeLeftPad, mergeRightPad, mergeFirstEdge, mergeLeftEdge, mergeRightEdge);
+    scene.add(mergeHighlightGroup);
+
     // 7. Pooled Ghost Preview Meshes
     const ghostGroup = new THREE.Group();
     scene.add(ghostGroup);
@@ -813,12 +975,91 @@ export const CityViewport: React.FC<CityViewportProps> = ({
     );
     const warningMeshes: THREE.Group[] = [];
     const animatedRotors: THREE.Group[] = [];
+    const animatedWheels: THREE.Group[] = [];
+    const animatedCarousels: THREE.Group[] = [];
     const animatedBeacons: THREE.Mesh[] = [];
     const animatedJets: THREE.Mesh[] = [];
+    const animatedLighthouses: THREE.Group[] = [];
 
     const carsRoot = new THREE.Group();
     scene.add(carsRoot);
     let carAgents: CarAgent[] = [];
+
+    const trainsRoot = new THREE.Group();
+    scene.add(trainsRoot);
+    let trainAgents: TrainAgent[] = [];
+
+    const waterbusesRoot = new THREE.Group();
+    scene.add(waterbusesRoot);
+    let waterbusAgents: WaterbusAgent[] = [];
+
+    const subwaysRoot = new THREE.Group();
+    scene.add(subwaysRoot);
+    let subwayAgents: SubwayAgent[] = [];
+
+    // Airport airplane + Heliport sightseeing helicopter + Live Tracked Citizen/Student Walker
+    const airplaneMesh = factory.createAirplaneMesh();
+    airplaneMesh.visible = false;
+    scene.add(airplaneMesh);
+
+    const helicopterMesh = factory.createHelicopterMesh();
+    helicopterMesh.visible = false;
+    scene.add(helicopterMesh);
+
+    const trackedWalkerGroup = new THREE.Group();
+    trackedWalkerGroup.visible = false;
+    const walkerBodyGeo = new THREE.BoxGeometry(0.24, 0.44, 0.2);
+    const walkerHeadGeo = new THREE.SphereGeometry(0.13, 8, 6);
+    const walkerPackGeo = new THREE.BoxGeometry(0.2, 0.26, 0.12);
+    const walkerBodyMat = new THREE.MeshStandardMaterial({ color: 0x0ea5e9, roughness: 0.6 });
+    const walkerHeadMat = new THREE.MeshStandardMaterial({ color: 0xfde68a, roughness: 0.65 });
+    const walkerPackMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.5 });
+    const walkerBody = new THREE.Mesh(walkerBodyGeo, walkerBodyMat);
+    walkerBody.position.y = 0.28;
+    const walkerHead = new THREE.Mesh(walkerHeadGeo, walkerHeadMat);
+    walkerHead.position.y = 0.62;
+    const walkerPack = new THREE.Mesh(walkerPackGeo, walkerPackMat);
+    walkerPack.position.set(0, 0.34, -0.14);
+    trackedWalkerGroup.add(walkerBody, walkerHead, walkerPack);
+    scene.add(trackedWalkerGroup);
+
+    // Pooled Waterbus Wake Spray, Weather Rain & Night Fireworks InstancedMeshes
+    const wakeGeo = new THREE.SphereGeometry(0.16, 6, 4);
+    const wakeMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe, transparent: true, opacity: 0.72, depthWrite: false });
+    const wakeInst = new THREE.InstancedMesh(wakeGeo, wakeMat, MAX_WAKE);
+    wakeInst.frustumCulled = false;
+    scene.add(wakeInst);
+    const wakePool = Array.from({ length: MAX_WAKE }, () => ({ active: false, x: 0, y: -100, z: 0, vx: 0, vz: 0, age: 0, maxAge: 1.0 }));
+    let wakeCursor = 0;
+
+    const rainGeo = new THREE.BoxGeometry(0.03, 0.65, 0.03);
+    const rainMat = new THREE.MeshBasicMaterial({ color: 0xbae6fd, transparent: true, opacity: 0.55, depthWrite: false });
+    const rainInst = new THREE.InstancedMesh(rainGeo, rainMat, MAX_RAIN);
+    rainInst.frustumCulled = false;
+    rainInst.visible = false;
+    scene.add(rainInst);
+    const rainSeeds = Array.from({ length: MAX_RAIN }, (_, i) => ({
+      x: ((i * 53) % 100 - 50) * 1.1,
+      y: ((i * 37) % 40) + 2,
+      z: ((i * 71) % 100 - 50) * 1.1,
+      speed: 22 + (i % 7) * 2.5,
+    }));
+
+    const fwGeo = new THREE.SphereGeometry(0.24, 6, 5);
+    const fwMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.92, depthWrite: false });
+    const fireworkInst = new THREE.InstancedMesh(fwGeo, fwMat, MAX_FIREWORKS);
+    fireworkInst.frustumCulled = false;
+    fireworkInst.visible = false;
+    scene.add(fireworkInst);
+    const fwBurstDirs = Array.from({ length: 60 }, (_, k) => {
+      const phi = Math.acos(1 - (2 * (k + 0.5)) / 60);
+      const theta = Math.PI * (1 + Math.sqrt(5)) * k;
+      return {
+        dx: Math.sin(phi) * Math.cos(theta),
+        dy: Math.cos(phi),
+        dz: Math.sin(phi) * Math.sin(theta),
+      };
+    });
 
     // Animated Procedural Riverboats gliding along the winding western river
     const boatHullGeo = new THREE.BoxGeometry(0.65, 0.26, 1.55);
@@ -874,32 +1115,69 @@ export const CityViewport: React.FC<CityViewportProps> = ({
 
     let syncedRevision = -1;
     let syncedTerrainRevision = -1;
+    let syncedCanalKey = '';
     let syncedDay = -1;
     let syncedCityRef: CityState | null = null;
     let syncedInfoView: InfoViewMode | null = null;
     let syncedRoutesRef: CityState['activeCarRoutes'] | null = null;
+    let syncedTrainRoutesRef: CityState['activeTrainRoutes'] | null = null;
+    let syncedWaterbusRoutesRef: CityState['waterbusRoutes'] | null = null;
+    let syncedSubwayRoutesRef: CityState['subwayRoutes'] | null = null;
     let syncedShowConduits = false;
+    let syncedShowSubway = false;
+    let syncedUndergroundTerrain = false;
     let syncedWarningKey = '';
+    let hasAirport = false;
+    let hasHeliport = false;
+    let heliOriginWorld = { wx: 0, wz: 0 };
     let currentElevDeckY: Float32Array = new Float32Array(GRID_SIZE * GRID_SIZE);
 
     const shouldShowConduits = (mode: InfoViewMode, tool: ToolId) =>
       screenRef.current === 'playing' &&
-      (mode === 'utility' || tool === 'water_pipe' || tool === 'power_cable');
+      (mode === 'utility' || mode === 'underground' || tool === 'water_pipe' || tool === 'power_cable');
+
+    const shouldShowSubway = (mode: InfoViewMode, tool: ToolId, layer: LayerMode) =>
+      screenRef.current === 'playing' &&
+      (mode === 'underground' || layer === 'underground' || tool.startsWith('subway_'));
 
     const syncCityMeshes = (forceViewUpdate = false) => {
       const state = cityRef.current;
       const mode = infoViewRef.current;
       const tool = toolRef.current;
+      const layer = layerModeRef.current;
       const showConduits = shouldShowConduits(mode, tool);
+      const showSubway = shouldShowSubway(mode, tool, layer);
       const citySwitched = state !== syncedCityRef;
       const revChanged = state.revision !== syncedRevision || citySwitched;
       const terrainChanged = state.terrainRevision !== syncedTerrainRevision || citySwitched;
       const dayChanged = state.day !== syncedDay;
-      const viewChanged = mode !== syncedInfoView || showConduits !== syncedShowConduits || forceViewUpdate;
+      const viewChanged =
+        mode !== syncedInfoView ||
+        showConduits !== syncedShowConduits ||
+        showSubway !== syncedShowSubway ||
+        forceViewUpdate;
 
-      if (terrainChanged) {
-        updateTerrainHeightmap(state);
-        syncedTerrainRevision = state.terrainRevision;
+      if (showSubway !== syncedUndergroundTerrain) {
+        syncedUndergroundTerrain = showSubway;
+        terrainMat.transparent = showSubway;
+        terrainMat.opacity = showSubway ? 0.34 : 1.0;
+        terrainMat.depthWrite = !showSubway;
+        terrainMat.needsUpdate = true;
+        waterMat.opacity = showSubway ? 0.44 : 0.89;
+      }
+
+      if (revChanged || terrainChanged) {
+        let canalKey = '';
+        for (let z = 0; z < GRID_SIZE; z++) {
+          for (let x = 0; x < GRID_SIZE; x++) {
+            if (state.grid[z][x].hasCanal) canalKey += `${x},${z};`;
+          }
+        }
+        if (terrainChanged || canalKey !== syncedCanalKey) {
+          syncedCanalKey = canalKey;
+          updateTerrainHeightmap(state);
+          syncedTerrainRevision = state.terrainRevision;
+        }
       }
 
       if (revChanged || dayChanged || terrainChanged || viewChanged) {
@@ -907,26 +1185,48 @@ export const CityViewport: React.FC<CityViewportProps> = ({
       }
 
       const structureChanged = revChanged || terrainChanged;
+      const weddingActive = (state.weddingActiveDays ?? 0) > 0;
 
       if (structureChanged) {
         currentElevDeckY = computeElevatedDeckHeightMap(state.grid);
 
         smokeSources.length = 0;
         animatedRotors.length = 0;
+        animatedWheels.length = 0;
+        animatedCarousels.length = 0;
         animatedBeacons.length = 0;
         animatedJets.length = 0;
+        animatedLighthouses.length = 0;
+        hasAirport = false;
+        hasHeliport = false;
 
         for (let z = 0; z < GRID_SIZE; z++) {
           for (let x = 0; x < GRID_SIZE; x++) {
             const tile = state.grid[z][x];
+            if (tile.structure === 'airport' && !tile.ruined) hasAirport = true;
+            if (tile.structure === 'heliport' && !tile.ruined) {
+              if (!hasHeliport) {
+                heliOriginWorld = gridToWorldCenter(x, z);
+              }
+              hasHeliport = true;
+            }
+
             const pipeMask = tile.hasWaterPipe ? computeConduitMask(state.grid, x, z, 'hasWaterPipe') : 0;
             const cableMask = tile.hasPowerCable ? computeConduitMask(state.grid, x, z, 'hasPowerCable') : 0;
+            const canalMask = tile.hasCanal ? computeCanalMask(state.grid, x, z) : 0;
+            const subwayMask =
+              tile.hasSubwayTunnel || tile.structure === 'subway_station' || tile.structure === 'interchange_station'
+                ? computeSubwayMask(state.grid, x, z)
+                : 0;
+            const queueCount =
+              tile.structure === 'waterbus_stop' ? state.waterbusStopsQueue?.[`${x},${z}`] ?? 0 : 0;
             const elevDeckStr = tile.elevatedRoad ? currentElevDeckY[z * GRID_SIZE + x].toFixed(2) : '';
             const elevFp = tile.elevatedRoad
               ? `${tile.elevatedRoad.elevation}:${tile.elevatedRoad.mask}:${tile.elevatedRoad.neighborHeights.join(',')}:${elevDeckStr}`
               : '';
-            const tRevTag = tile.structure === 'road' || tile.elevatedRoad ? state.terrainRevision : 0;
-            const fp = `${tile.structure}:${tile.zone ?? ''}:${tile.level}:${tile.roadMask}:${elevFp}:${tile.hasWaterPipe ? pipeMask + (tile.connectedToWaterGrid ? 16 : 0) : -1}:${tile.hasPowerCable ? cableMask + (tile.connectedToPowerGrid ? 16 : 0) : -1}:${tile.terrainHeight}:${tRevTag}`;
+            const mergeFp = tile.merged ? `${tile.merged.role}${tile.merged.spanX}x${tile.merged.spanZ}` : '';
+            const tRevTag = tile.structure === 'road' || tile.elevatedRoad || tile.hasRail ? state.terrainRevision : 0;
+            const fp = `${tile.structure}:${tile.zone ?? ''}:${tile.level}:${tile.variant}:${tile.roadMask}:${tile.hasRail ? tile.railMask : -1}:${mergeFp}:${tile.ruined ? 1 : 0}:${elevFp}:${tile.hasWaterPipe ? pipeMask + (tile.connectedToWaterGrid ? 16 : 0) : -1}:${tile.hasPowerCable ? cableMask + (tile.connectedToPowerGrid ? 16 : 0) : -1}:${tile.hasCanal ? canalMask : -1}:${tile.hasSubwayTunnel ? subwayMask : -1}:${tile.isBridgeLightUp ? 1 : 0}:${weddingActive && tile.structure === 'wedding_venue' ? 1 : 0}:${queueCount}:${tile.terrainHeight}:${tRevTag}`;
 
             const tileBaseY = isWaterTile(tile) ? 0 : tile.terrainHeight;
 
@@ -942,10 +1242,20 @@ export const CityViewport: React.FC<CityViewportProps> = ({
                 tile.structure !== 'none' ||
                 tile.zone !== null ||
                 tile.elevatedRoad !== null ||
+                tile.hasRail ||
                 tile.hasWaterPipe ||
-                tile.hasPowerCable
+                tile.hasPowerCable ||
+                tile.hasCanal ||
+                tile.hasSubwayTunnel
               ) {
-                const grp = factory.createTileMeshGroup(tile, pipeMask, cableMask, state.grid, currentElevDeckY);
+                const grp = factory.createTileMeshGroup(
+                  tile,
+                  pipeMask,
+                  cableMask,
+                  state.grid,
+                  currentElevDeckY,
+                  { canalMask, subwayMask, weddingActive, queueCount },
+                );
                 const { wx, wz } = gridToWorldCenter(x, z);
                 grp.position.set(wx, tileBaseY, wz);
                 cityRoot.add(grp);
@@ -957,7 +1267,7 @@ export const CityViewport: React.FC<CityViewportProps> = ({
 
             const grp = tileMeshes[z][x];
             if (grp) {
-              factory.applyVisualMode(grp, tile, mode, showConduits);
+              factory.applyVisualMode(grp, tile, mode, showConduits, showSubway);
 
               const emitters = grp.userData.smokeEmitters as THREE.Vector3[] | undefined;
               if (emitters && emitters.length > 0 && !tile.ruined) {
@@ -969,11 +1279,20 @@ export const CityViewport: React.FC<CityViewportProps> = ({
               if (grp.userData.rotor && !tile.ruined) {
                 animatedRotors.push(grp.userData.rotor as THREE.Group);
               }
+              if (grp.userData.ferrisWheel && !tile.ruined) {
+                animatedWheels.push(grp.userData.ferrisWheel as THREE.Group);
+              }
+              if (grp.userData.carousel && !tile.ruined) {
+                animatedCarousels.push(grp.userData.carousel as THREE.Group);
+              }
               if (grp.userData.beacon && !tile.ruined) {
                 animatedBeacons.push(grp.userData.beacon as THREE.Mesh);
               }
               if (grp.userData.fountainJet && !tile.ruined) {
                 animatedJets.push(grp.userData.fountainJet as THREE.Mesh);
+              }
+              if (grp.userData.lighthouseBeam && !tile.ruined) {
+                animatedLighthouses.push(grp.userData.lighthouseBeam as THREE.Group);
               }
             }
           }
@@ -1020,24 +1339,35 @@ export const CityViewport: React.FC<CityViewportProps> = ({
             });
           }
         }
-      } else if (viewChanged || (dayChanged && (mode !== 'normal' || showConduits))) {
+      } else if (viewChanged || (dayChanged && (mode !== 'normal' || showConduits || showSubway))) {
         for (let z = 0; z < GRID_SIZE; z++) {
           for (let x = 0; x < GRID_SIZE; x++) {
             const grp = tileMeshes[z][x];
-            if (grp) factory.applyVisualMode(grp, state.grid[z][x], mode, showConduits);
+            if (grp) factory.applyVisualMode(grp, state.grid[z][x], mode, showConduits, showSubway);
           }
         }
       }
 
-      // Diff utility warning badges only when structure or day changes
+      // Diff utility, garbage, & dissatisfaction warning badges only when structure or day changes
       if (structureChanged || dayChanged || viewChanged) {
         let nextWarnKey = screenRef.current === 'title' ? 'title' : '';
-        const pendingWarns: Array<{ x: number; z: number; tileBaseY: number; level: number; noP: boolean; noW: boolean }> = [];
+        const pendingWarns: Array<{
+          x: number;
+          z: number;
+          tileBaseY: number;
+          level: number;
+          isMega: boolean;
+          noP: boolean;
+          noW: boolean;
+          noWaste: boolean;
+          highDissat: boolean;
+        }> = [];
         if (screenRef.current !== 'title') {
           for (let z = 0; z < GRID_SIZE; z++) {
             for (let x = 0; x < GRID_SIZE; x++) {
               const tile = state.grid[z][x];
               if (tile.structure === 'none' || tile.structure === 'road') continue;
+              if (tile.merged?.role === 'part') continue;
               const isZone =
                 tile.structure === 'residential' ||
                 tile.structure === 'commercial' ||
@@ -1049,10 +1379,13 @@ export const CityViewport: React.FC<CityViewportProps> = ({
               const reqWater = Boolean(spec && spec.waterUse > 0);
               const noP = reqPower && !tile.hasPower;
               const noW = reqWater && !tile.hasWater;
-              if (noP || noW) {
+              const noWaste = isZone && !tile.hasWasteService;
+              const highDissat = isZone && !tile.ruined && tile.happiness < 35;
+              if (noP || noW || noWaste || highDissat) {
                 const tileBaseY = isWaterTile(tile) ? 0 : tile.terrainHeight;
-                nextWarnKey += `${x},${z}:${noP ? 1 : 0}${noW ? 1 : 0};`;
-                pendingWarns.push({ x, z, tileBaseY, level: tile.level, noP, noW });
+                const isMega = Boolean(tile.merged && tile.merged.spanX === 2 && tile.merged.spanZ === 2);
+                nextWarnKey += `${x},${z}:${noP ? 1 : 0}${noW ? 1 : 0}${noWaste ? 1 : 0}${highDissat ? 1 : 0}${isMega ? 'M' : ''};`;
+                pendingWarns.push({ x, z, tileBaseY, level: tile.level, isMega, noP, noW, noWaste, highDissat });
               }
             }
           }
@@ -1064,9 +1397,9 @@ export const CityViewport: React.FC<CityViewportProps> = ({
           }
           warningMeshes.length = 0;
           for (const pw of pendingWarns) {
-            const warn = factory.createWarningSprites(pw.noP, pw.noW);
+            const warn = factory.createWarningSprites(pw.noP, pw.noW, pw.noWaste, pw.highDissat);
             const { wx, wz } = gridToWorldCenter(pw.x, pw.z);
-            const yHeight = pw.tileBaseY + (pw.level === 3 ? 9.6 : pw.level === 2 ? 5.2 : 3.2);
+            const yHeight = pw.tileBaseY + (pw.isMega ? 15.2 : pw.level === 3 ? 9.6 : pw.level === 2 ? 5.2 : 3.2);
             warn.position.set(wx, yHeight, wz);
             warn.userData.baseY = yHeight;
             cityRoot.add(warn);
@@ -1110,6 +1443,7 @@ export const CityViewport: React.FC<CityViewportProps> = ({
       }
       syncedInfoView = mode;
       syncedShowConduits = showConduits;
+      syncedShowSubway = showSubway;
 
       // Multi-species forest canopy + ground AO discs + riverbank/hillside boulders (only when structure or terrain changes)
       if (structureChanged) {
@@ -1274,13 +1608,47 @@ export const CityViewport: React.FC<CityViewportProps> = ({
         }
       }
 
-      // Sync cars + queue extra bumper-to-bumper vehicles on congested routes
+      // Sync cars + preserve active cars so they finish their round trip back home without disappearing
       if (state.activeCarRoutes !== syncedRoutesRef || citySwitched) {
         syncedRoutesRef = state.activeCarRoutes;
-        for (const ag of carAgents) carsRoot.remove(ag.mesh);
-        const newAgents: CarAgent[] = [];
+        const isPathValidOnGrid = (route: CarRoute) =>
+          route.path.length >= 2 &&
+          route.path.every((step) => {
+            const gt = state.grid[step.z]?.[step.x];
+            if (!gt) return false;
+            return step.elevation && step.elevation > 0 ? Boolean(gt.elevatedRoad) : gt.structure === 'road';
+          });
+
+        if (citySwitched) {
+          for (const ag of carAgents) carsRoot.remove(ag.mesh);
+          carAgents = [];
+        }
+
+        const nextPrimaryMap = new Map<string, CarRoute>();
+        state.activeCarRoutes.forEach((r, idx) => {
+          const rk = r.routeKey ?? `r-${idx}`;
+          if (!nextPrimaryMap.has(rk)) nextPrimaryMap.set(rk, r);
+        });
+
+        const keptAgents: CarAgent[] = [];
+        const matchedKeys = new Set<string>();
+
+        for (const ag of carAgents) {
+          if (ag.isExtra || !isPathValidOnGrid(ag.route)) {
+            carsRoot.remove(ag.mesh);
+            continue;
+          }
+          const updated = nextPrimaryMap.get(ag.routeKey);
+          if (updated) {
+            ag.pendingRoute = updated;
+          }
+          matchedKeys.add(ag.routeKey);
+          keptAgents.push(ag);
+        }
 
         state.activeCarRoutes.forEach((route, idx) => {
+          if (route.path.length < 2) return;
+          const rk = route.routeKey ?? `r-${idx}`;
           const maxSeg = Math.max(1, route.path.length - 1);
           let congestedSteps = 0;
           let firstCongestedStep = -1;
@@ -1294,31 +1662,106 @@ export const CityViewport: React.FC<CityViewportProps> = ({
             }
           }
 
-          // Primary car
-          const primaryMesh = factory.createCarMesh(route.colorIndex);
-          carsRoot.add(primaryMesh);
-          newAgents.push({
-            routeIdx: idx,
-            progress: firstCongestedStep >= 0 ? firstCongestedStep % maxSeg : (idx * 0.63) % maxSeg,
-            mesh: primaryMesh,
-            laneSign: 1,
-          });
+          if (!matchedKeys.has(rk)) {
+            const primaryMesh = factory.createCarMesh(route.colorIndex);
+            carsRoot.add(primaryMesh);
+            keptAgents.push({
+              route,
+              pendingRoute: null,
+              routeKey: rk,
+              progress: firstCongestedStep >= 0 ? firstCongestedStep % maxSeg : (idx * 0.63) % maxSeg,
+              dwellTimer: 0,
+              dwellDoneTurnaround: false,
+              isExtra: false,
+              mesh: primaryMesh,
+              laneSign: 1,
+            });
+            matchedKeys.add(rk);
+          }
 
-          // Extra queued cars packed tightly bumper-to-bumper into congested intersections!
-          const extraCars = congestedSteps >= 2 ? 4 : congestedSteps === 1 ? 2 : 0;
-          for (let c = 0; c < extraCars && newAgents.length < 56; c++) {
+          const extraCars = congestedSteps >= 2 ? 3 : congestedSteps === 1 ? 1 : 0;
+          for (let c = 0; c < extraCars && keptAgents.length < 56; c++) {
             const m = factory.createCarMesh((route.colorIndex + c + 1) % 6);
             carsRoot.add(m);
             const anchor = ((firstCongestedStep >= 0 ? firstCongestedStep : 1) - 0.27 * (c + 1) + maxSeg) % maxSeg;
-            newAgents.push({
-              routeIdx: idx,
+            keptAgents.push({
+              route,
+              pendingRoute: null,
+              routeKey: `${rk}#ex${c}`,
               progress: anchor,
+              dwellTimer: 0,
+              dwellDoneTurnaround: false,
+              isExtra: true,
               mesh: m,
               laneSign: 1,
             });
           }
         });
-        carAgents = newAgents;
+        carAgents = keptAgents;
+      }
+
+      // Sync commuter trains onto connected rail corridors
+      const nextTrainRoutes = state.activeTrainRoutes ?? [];
+      if (nextTrainRoutes !== syncedTrainRoutesRef || citySwitched) {
+        syncedTrainRoutesRef = nextTrainRoutes;
+        for (const ta of trainAgents) trainsRoot.remove(ta.mesh);
+        const newTrains: TrainAgent[] = [];
+
+        nextTrainRoutes.forEach((route, idx) => {
+          const tMesh = factory.createTrainMesh(route.carCount, route.colorIndex);
+          trainsRoot.add(tMesh);
+          const cars = (tMesh.userData.cars as THREE.Group[]) ?? [];
+          newTrains.push({
+            routeIdx: idx,
+            progress: (idx * 1.4) % Math.max(1, route.path.length - 1),
+            mesh: tMesh,
+            cars,
+            speed: route.speed,
+          });
+        });
+        trainAgents = newTrains;
+      }
+
+      // Sync waterbuses onto connected river & canal routes
+      const nextWbRoutes = state.waterbusRoutes ?? [];
+      if (nextWbRoutes !== syncedWaterbusRoutesRef || citySwitched) {
+        syncedWaterbusRoutesRef = nextWbRoutes;
+        for (const wb of waterbusAgents) waterbusesRoot.remove(wb.mesh);
+        const newWb: WaterbusAgent[] = [];
+        nextWbRoutes.forEach((route, idx) => {
+          const wbMesh = factory.createWaterbusMesh();
+          waterbusesRoot.add(wbMesh);
+          newWb.push({
+            routeIdx: idx,
+            progress: (idx * 1.2) % Math.max(1, route.path.length - 1),
+            direction: 1,
+            mesh: wbMesh,
+            speed: route.speed || WATERBUS_SPD,
+          });
+        });
+        waterbusAgents = newWb;
+      }
+
+      // Sync subway lines onto connected underground corridors
+      const nextSubwayRoutes = state.subwayRoutes ?? [];
+      if (nextSubwayRoutes !== syncedSubwayRoutesRef || citySwitched) {
+        syncedSubwayRoutesRef = nextSubwayRoutes;
+        for (const sa of subwayAgents) subwaysRoot.remove(sa.mesh);
+        const newSubways: SubwayAgent[] = [];
+        nextSubwayRoutes.forEach((route, idx) => {
+          const colorHexNum = new THREE.Color(route.colorHex || '#0ea5e9').getHex();
+          const sMesh = factory.createTrainMesh(route.carCount, idx, colorHexNum);
+          subwaysRoot.add(sMesh);
+          const cars = (sMesh.userData.cars as THREE.Group[]) ?? [];
+          newSubways.push({
+            routeIdx: idx,
+            progress: (idx * 1.7) % Math.max(1, route.path.length - 1),
+            mesh: sMesh,
+            cars,
+            speed: route.speed,
+          });
+        });
+        subwayAgents = newSubways;
       }
 
       syncedCityRef = state;
@@ -1448,13 +1891,53 @@ export const CityViewport: React.FC<CityViewportProps> = ({
       }
       hoveredSector = null;
 
-      if (tool === 'inspect') {
+      if (tool === 'inspect' || tool === 'merge') {
         for (const g of ghostPool) g.visible = false;
         for (const dMesh of ghostDashPool) dMesh.visible = false;
         snapStartRing.visible = false;
         snapEndRing.visible = false;
         const t = cityRef.current.grid[coord.z][coord.x];
-        if (t.structure !== 'none' || t.zone !== null || t.elevatedRoad !== null || t.hasWaterPipe || t.hasPowerCable) {
+        if (tool === 'merge') {
+          const first = mergeFirstTileRef.current;
+          const valid = first
+            ? canMergeBuildings(cityRef.current, first.x, first.z, coord.x, coord.z)
+            : null;
+          ghostPool[0].visible = true;
+          const { wx, wz } = gridToWorldCenter(coord.x, coord.z);
+          const smoothY = isWaterTile(t) ? 0 : sampleSmoothTerrainHeight(cityRef.current.grid, wx, wz);
+          ghostPool[0].position.set(wx, smoothY + 0.16, wz);
+          ghostPool[0].scale.set(1, 0.24, 1);
+          ghostPoolMat.color.setHex(
+            first ? (valid?.ok ? 0x10b981 : 0xef4444) : t.structure !== 'none' ? 0xf59e0b : 0x64748b,
+          );
+          commitHoverInfo({
+            screenX: clientX - rect.left + 18,
+            screenY: clientY - rect.top - 16,
+            label: first
+              ? valid?.ok
+                ? '2つ目: 合体OK！クリックで2×1合体'
+                : '2つ目: 合体不可'
+              : '1つ目の建物を選択',
+            costText: first ? (valid?.ok ? '無料合体' : '不可') : '合体モード',
+            telemetryText: first
+              ? valid?.ok
+                ? '横に隣接する同種施設を2×1複合化'
+                : valid?.reason
+              : '住宅・商業・工業・病院などをクリック',
+            affordable: first ? Boolean(valid?.ok) : true,
+          });
+          return;
+        }
+        if (
+          t.structure !== 'none' ||
+          t.zone !== null ||
+          t.elevatedRoad !== null ||
+          t.hasRail ||
+          t.hasWaterPipe ||
+          t.hasPowerCable ||
+          t.hasCanal ||
+          t.hasSubwayTunnel
+        ) {
           ghostPool[0].visible = true;
           const { wx, wz } = gridToWorldCenter(coord.x, coord.z);
           const smoothY = isWaterTile(t) ? 0 : sampleSmoothTerrainHeight(cityRef.current.grid, wx, wz);
@@ -1467,11 +1950,24 @@ export const CityViewport: React.FC<CityViewportProps> = ({
         return;
       }
 
+      const isLineTool =
+        tool === 'road' ||
+        tool === 'rail_track' ||
+        tool === 'water_pipe' ||
+        tool === 'power_cable' ||
+        tool === 'canal_dig' ||
+        tool === 'subway_tunnel';
+      const activeLineStart = isLineTool
+        ? isDraggingBuild && dragStartCoord
+          ? dragStartCoord
+          : lineAnchorRef.current
+        : null;
+
       let coords: GridCoord[] = [coord];
-      if (isDraggingBuild && dragStartCoord) {
-        if (tool === 'road' || tool === 'water_pipe' || tool === 'power_cable') {
-          coords = computeLinePath(dragStartCoord, coord);
-        } else if (
+      if (activeLineStart) {
+        coords = computeLinePath(activeLineStart, coord);
+      } else if (isDraggingBuild && dragStartCoord) {
+        if (
           tool === 'zone_residential' ||
           tool === 'zone_commercial' ||
           tool === 'zone_industrial' ||
@@ -1480,7 +1976,10 @@ export const CityViewport: React.FC<CityViewportProps> = ({
           tool === 'terrain_raise' ||
           tool === 'terrain_lower' ||
           tool === 'terrain_level' ||
-          tool === 'plant_tree'
+          tool === 'plant_tree' ||
+          tool === 'flower_garden' ||
+          tool === 'promenade' ||
+          tool === 'bridge_lightup'
         ) {
           coords = computeRectCoords(dragStartCoord, coord);
         }
@@ -1488,38 +1987,46 @@ export const CityViewport: React.FC<CityViewportProps> = ({
 
       const isDelete = tool === 'bulldoze' || tool === 'dezone';
       const isRoad = tool === 'road';
+      const isRail = tool === 'rail_track';
       const isPipe = tool === 'water_pipe';
       const isCable = tool === 'power_cable';
-      const isTerrain = tool.startsWith('terrain_') || tool === 'plant_tree';
+      const isCanal = tool === 'canal_dig';
+      const isSubway = tool === 'subway_tunnel';
+      const isTerrain = tool.startsWith('terrain_') || tool === 'plant_tree' || tool === 'flower_garden';
       const unlockedTarget = isTileUnlocked(cityRef.current, coord.x, coord.z);
 
       const ghostColor = !unlockedTarget
         ? 0x64748b
         : tool === 'zone_residential'
           ? 0x22c55e
-          : tool === 'zone_commercial' || isPipe
+          : tool === 'zone_commercial' || isPipe || isCanal
             ? 0x38bdf8
             : tool === 'zone_industrial' || isCable
               ? 0xfacc15
-              : tool === 'terrain_raise' || tool === 'plant_tree'
-                ? 0x34d399
-                : tool === 'terrain_lower'
-                  ? 0x0284c7
-                  : tool === 'terrain_level'
-                    ? 0xfbbf24
-                    : isDelete
-                      ? 0xef4444
-                      : 0x0ea5e9;
+              : isSubway
+                ? 0x8b5cf6
+                : tool === 'terrain_raise' || tool === 'plant_tree'
+                  ? 0x34d399
+                  : tool === 'terrain_lower'
+                    ? 0x0284c7
+                    : tool === 'terrain_level' || tool === 'bridge_lightup'
+                      ? 0xfbbf24
+                      : isDelete
+                        ? 0xef4444
+                        : 0x0ea5e9;
       ghostPoolMat.color.setHex(ghostColor);
 
-      const ghostHeight = isRoad || isPipe || isCable || isTerrain || tool.startsWith('zone_') || isDelete ? 0.16 : 2.2;
+      const ghostHeight =
+        isRoad || isRail || isPipe || isCable || isCanal || isSubway || isTerrain || tool.startsWith('zone_') || isDelete || tool === 'promenade' || tool === 'bridge_lightup'
+          ? 0.16
+          : 2.2;
       for (let i = 0; i < MAX_GHOSTS; i++) {
         if (i < coords.length) {
           const gc = coords[i];
           const t = cityRef.current.grid[gc.z][gc.x];
           const { wx, wz } = gridToWorldCenter(gc.x, gc.z);
           const smoothY = sampleSmoothTerrainHeight(cityRef.current.grid, wx, wz);
-          const baseY = isWaterTile(t) ? (isPipe || isCable ? t.terrainHeight + 0.15 : 0) : smoothY;
+          const baseY = isWaterTile(t) ? (isPipe || isCable ? t.terrainHeight + 0.15 : isRail ? 0.25 : 0) : smoothY;
           const ghostYBase = isRoad
             ? roadElev === 2
               ? Math.max(2.48, baseY + 2.05)
@@ -1531,7 +2038,7 @@ export const CityViewport: React.FC<CityViewportProps> = ({
           ghostPool[i].position.set(wx, ghostYBase + ghostHeight / 2, wz);
           ghostPool[i].scale.set(1, ghostHeight, 1);
 
-          if (isRoad || isPipe || isCable) {
+          if (isRoad || isRail || isPipe || isCable || isCanal || isSubway) {
             const next = coords[i + 1] ?? coords[i - 1];
             const horizontal = !next || next.z === gc.z;
             ghostDashPool[i].visible = true;
@@ -1546,7 +2053,7 @@ export const CityViewport: React.FC<CityViewportProps> = ({
         }
       }
 
-      if ((isRoad || isPipe || isCable) && coords.length > 0) {
+      if ((isRoad || isRail || isPipe || isCable || isCanal || isSubway) && coords.length > 0) {
         const c0 = coords[0];
         const cN = coords[coords.length - 1];
         const t0 = cityRef.current.grid[c0.z][c0.x];
@@ -1589,17 +2096,56 @@ export const CityViewport: React.FC<CityViewportProps> = ({
         const utilSuffix = embedUtil ? ' · 上下水/電線内蔵' : '';
         if (coords.length > 1) {
           telemetryText = `${coords.length * 16} m · ${elevLabel}${utilSuffix}`;
-          const hasTurn = dragStartCoord && dragStartCoord.x !== coord.x && dragStartCoord.z !== coord.z;
+          const hasTurn = activeLineStart && activeLineStart.x !== coord.x && activeLineStart.z !== coord.z;
           angleText = hasTurn ? '∠ 90°' : '∠ 180°';
         } else {
           telemetryText = `${elevLabel}${utilSuffix}`;
         }
+      } else if (isRail) {
+        const hoverTile = cityRef.current.grid[coord.z][coord.x];
+        const railNote =
+          hoverTile.structure === 'road'
+            ? '踏切として道路と交差可'
+            : isWaterTile(hoverTile)
+              ? '河川上に鉄道鉄橋を架設'
+              : '鉄道駅同士を線路で接続';
+        telemetryText = coords.length > 1 ? `${coords.length * 16} m · ${railNote}` : railNote;
       } else if (isPipe || isCable) {
         telemetryText = coords.length > 1 ? `${coords.length * 16} m · 道路下・地中・川底敷設可` : '道路の上からもドラッグ敷設可';
+      } else if (isCanal) {
+        const canDig = canDigCanalAt(cityRef.current.grid, coord.x, coord.z);
+        telemetryText = canDig
+          ? '海・川・既存運河に接続OK（道路交差は橋になります）'
+          : '海・川・既存運河に隣接するマスから掘り始めてください';
+      } else if (isSubway) {
+        telemetryText = '地下トンネル（川・道路・建物の下も敷設可能）';
+      } else if (tool === 'lighthouse') {
+        telemetryText = isOceanAdjacentLand(cityRef.current.grid, coord.x, coord.z)
+          ? '海辺隣接 OK（夜間の幸福度+6%）'
+          : '外海・海岸沿いの陸地に隣接させてください';
+      } else if (tool === 'promenade' || tool === 'cruise_pier' || tool === 'fishing_harbor') {
+        telemetryText = isWaterAdjacentLand(cityRef.current.grid, coord.x, coord.z)
+          ? '水辺隣接 OK'
+          : '川・海・運河に隣接する陸地を選んでください';
+      } else if (tool === 'wedding_venue') {
+        telemetryText = hasCruisePierBuilt(cityRef.current)
+          ? 'クルーズ桟橋建設済み・配置可'
+          : '先に「クルーズ桟橋」の建設が必要です';
+      } else if (tool === 'bridge_lightup') {
+        const hoverTile = cityRef.current.grid[coord.z][coord.x];
+        telemetryText =
+          hoverTile.elevatedRoad !== null || (hoverTile.structure === 'road' && hoverTile.hasCanal)
+            ? 'この橋・高架を夜間ライトアップ化'
+            : '高架道路または運河橋を選択してください';
       } else if (isTerrain) {
         const hVal = cityRef.current.grid[coord.z][coord.x].terrainHeight;
         telemetryText = `現在標高 ${hVal.toFixed(1)} m`;
-      } else if (tool === 'wind_turbine' || tool === 'coal_plant' || tool === 'water_tower') {
+      } else if (
+        tool === 'wind_turbine' ||
+        tool === 'coal_plant' ||
+        tool === 'geothermal_plant' ||
+        tool === 'water_tower'
+      ) {
         const g = cityRef.current.grid;
         const hasRoadNeighbor = DIRS_4.some((d) => {
           const nx = coord.x + d.x;
@@ -1628,9 +2174,44 @@ export const CityViewport: React.FC<CityViewportProps> = ({
     };
 
     let pendingPointer: { x: number; y: number } | null = null;
+    const activeTouchPointers = new Set<number>();
+    let isDraggingPov = false;
+    let povLastClient = { x: 0, y: 0 };
+    let povLookYaw = 0;
+    let povLookPitch = 0;
 
     const onPointerDown = (e: PointerEvent) => {
-      if (screenRef.current !== 'playing') return;
+      if (screenRef.current !== 'playing' || !interactiveRef.current) return;
+      if (cameraViewModeRef.current !== 'orbit') {
+        isDraggingPov = true;
+        povLastClient = { x: e.clientX, y: e.clientY };
+        controls.enabled = false;
+        return;
+      }
+      if (e.pointerType === 'touch') {
+        activeTouchPointers.add(e.pointerId);
+        // Never allow camera rotation on touchscreens; allow 1-finger pan in inspect or explicit pan mode, and 2-finger dolly-pan always
+        controls.enableRotate = false;
+        const touchPan = toolRef.current === 'inspect' || mobileTouchModeRef.current === 'pan';
+        controls.touches.ONE = touchPan ? THREE.TOUCH.PAN : (null as unknown as THREE.TOUCH);
+        controls.touches.TWO = THREE.TOUCH.DOLLY_PAN;
+        if (activeTouchPointers.size >= 2) {
+          isDraggingBuild = false;
+          dragStartCoord = null;
+          onPointerLeave();
+          return;
+        }
+        if (mobileTouchModeRef.current === 'pan' && toolRef.current !== 'inspect') {
+          isDraggingBuild = false;
+          dragStartCoord = null;
+          pointerDownClient = { x: e.clientX, y: e.clientY };
+          onPointerLeave();
+          return;
+        }
+      } else {
+        controls.enableRotate = true;
+      }
+
       if (e.button === 0 && e.shiftKey) {
         controls.mouseButtons.LEFT = THREE.MOUSE.PAN;
         return;
@@ -1641,7 +2222,7 @@ export const CityViewport: React.FC<CityViewportProps> = ({
         pendingPointer = null;
         pointerDownClient = { x: e.clientX, y: e.clientY };
         updateGhostPreview(e.clientX, e.clientY);
-        if (currentHoverCoord && toolRef.current !== 'inspect') {
+        if (currentHoverCoord && toolRef.current !== 'inspect' && toolRef.current !== 'merge') {
           isDraggingBuild = true;
           dragStartCoord = currentHoverCoord;
           updateGhostPreview(e.clientX, e.clientY);
@@ -1651,10 +2232,34 @@ export const CityViewport: React.FC<CityViewportProps> = ({
 
     const onPointerMove = (e: PointerEvent) => {
       if (screenRef.current !== 'playing') return;
+      if (isDraggingPov && cameraViewModeRef.current !== 'orbit') {
+        const dx = e.clientX - povLastClient.x;
+        const dy = e.clientY - povLastClient.y;
+        povLastClient = { x: e.clientX, y: e.clientY };
+        povLookYaw = Math.max(-1.6, Math.min(1.6, povLookYaw - dx * 0.005));
+        povLookPitch = Math.max(-0.5, Math.min(0.6, povLookPitch - dy * 0.004));
+        return;
+      }
+      if (e.pointerType === 'touch' && activeTouchPointers.size >= 2) return;
+      if (e.pointerType === 'touch' && mobileTouchModeRef.current === 'pan' && toolRef.current !== 'inspect') {
+        return;
+      }
       pendingPointer = { x: e.clientX, y: e.clientY };
     };
 
     const onPointerUp = (e: PointerEvent) => {
+      if (isDraggingPov) {
+        isDraggingPov = false;
+        return;
+      }
+      if (e.pointerType === 'touch') {
+        activeTouchPointers.delete(e.pointerId);
+        if (activeTouchPointers.size > 0) {
+          isDraggingBuild = false;
+          dragStartCoord = null;
+          return;
+        }
+      }
       controls.mouseButtons.LEFT = null as unknown as THREE.MOUSE;
       if (e.target !== domEl && !isDraggingBuild) {
         isDraggingBuild = false;
@@ -1662,6 +2267,13 @@ export const CityViewport: React.FC<CityViewportProps> = ({
         onPointerLeave();
         return;
       }
+      if (e.button === 2 && lineAnchorRef.current) {
+        const distRight = Math.hypot(e.clientX - pointerDownClient.x, e.clientY - pointerDownClient.y);
+        if (distRight < 8) {
+          setLineAnchorState(null);
+        }
+      }
+
       if (screenRef.current !== 'playing' || e.button !== 0 || e.shiftKey) {
         isDraggingBuild = false;
         dragStartCoord = null;
@@ -1671,27 +2283,43 @@ export const CityViewport: React.FC<CityViewportProps> = ({
       const distMoved = Math.hypot(e.clientX - pointerDownClient.x, e.clientY - pointerDownClient.y);
       const tool = toolRef.current;
 
+      if (tool === 'merge' && distMoved < 10 && currentHoverCoord) {
+        onApplyRef.current('merge', [currentHoverCoord]);
+        isDraggingBuild = false;
+        dragStartCoord = null;
+        return;
+      }
+
       const isSingleClickPlaceTool =
         tool !== 'road' &&
+        tool !== 'rail_track' &&
         tool !== 'water_pipe' &&
         tool !== 'power_cable' &&
+        tool !== 'canal_dig' &&
+        tool !== 'subway_tunnel' &&
+        tool !== 'promenade' &&
+        tool !== 'bridge_lightup' &&
         tool !== 'bulldoze' &&
         tool !== 'dezone' &&
         tool !== 'expand_area' &&
         !tool.startsWith('terrain_') &&
         tool !== 'plant_tree' &&
+        tool !== 'flower_garden' &&
         !tool.startsWith('zone_');
 
-      if (tool === 'inspect' || (distMoved < 6 && currentHoverCoord && isSingleClickPlaceTool)) {
+      if ((tool === 'inspect' && distMoved < 10) || (distMoved < 6 && currentHoverCoord && isSingleClickPlaceTool)) {
         if (currentHoverCoord) {
           const tile = cityRef.current.grid[currentHoverCoord.z][currentHoverCoord.x];
-          if (tool === 'inspect' || tile.structure !== 'none' || tile.elevatedRoad !== null) {
+          if (tool === 'inspect' || tile.structure !== 'none' || tile.elevatedRoad !== null || tile.hasRail) {
             if (
               tile.structure !== 'none' ||
               tile.zone !== null ||
               tile.elevatedRoad !== null ||
+              tile.hasRail ||
               tile.hasWaterPipe ||
-              tile.hasPowerCable
+              tile.hasPowerCable ||
+              tile.hasCanal ||
+              tile.hasSubwayTunnel
             ) {
               onSelectRef.current(currentHoverCoord);
               isDraggingBuild = false;
@@ -1702,32 +2330,70 @@ export const CityViewport: React.FC<CityViewportProps> = ({
         }
       }
 
+      const isLineTool =
+        tool === 'road' ||
+        tool === 'rail_track' ||
+        tool === 'water_pipe' ||
+        tool === 'power_cable' ||
+        tool === 'canal_dig' ||
+        tool === 'subway_tunnel';
+
       if (isDraggingBuild && dragStartCoord && currentHoverCoord) {
-        let coords: GridCoord[] = [currentHoverCoord];
-        if (tool === 'road' || tool === 'water_pipe' || tool === 'power_cable') {
-          coords = computeLinePath(dragStartCoord, currentHoverCoord);
-        } else if (
-          tool === 'zone_residential' ||
-          tool === 'zone_commercial' ||
-          tool === 'zone_industrial' ||
-          tool === 'dezone' ||
-          tool === 'bulldoze' ||
-          tool === 'terrain_raise' ||
-          tool === 'terrain_lower' ||
-          tool === 'terrain_level' ||
-          tool === 'plant_tree'
-        ) {
-          coords = computeRectCoords(dragStartCoord, currentHoverCoord);
+        if (isLineTool) {
+          const draggedAcrossTiles =
+            distMoved >= 8 ||
+            dragStartCoord.x !== currentHoverCoord.x ||
+            dragStartCoord.z !== currentHoverCoord.z;
+
+          if (draggedAcrossTiles) {
+            onApplyRef.current(tool, computeLinePath(dragStartCoord, currentHoverCoord));
+            setLineAnchorState(null);
+          } else if (!lineAnchorRef.current) {
+            // 1st click/tap sets start anchor so user can click a second location (or click same tile again for 1 tile)
+            setLineAnchorState(currentHoverCoord);
+          } else if (
+            lineAnchorRef.current.x === currentHoverCoord.x &&
+            lineAnchorRef.current.z === currentHoverCoord.z
+          ) {
+            // Clicking the anchored tile a second time builds a single tile
+            onApplyRef.current(tool, [currentHoverCoord]);
+            setLineAnchorState(null);
+          } else {
+            // 2nd click/tap on destination connects start -> end cleanly
+            onApplyRef.current(tool, computeLinePath(lineAnchorRef.current, currentHoverCoord));
+            setLineAnchorState(null);
+          }
+        } else {
+          let coords: GridCoord[] = [currentHoverCoord];
+          if (
+            tool === 'zone_residential' ||
+            tool === 'zone_commercial' ||
+            tool === 'zone_industrial' ||
+            tool === 'dezone' ||
+            tool === 'bulldoze' ||
+            tool === 'terrain_raise' ||
+            tool === 'terrain_lower' ||
+            tool === 'terrain_level' ||
+            tool === 'plant_tree' ||
+            tool === 'flower_garden' ||
+            tool === 'promenade' ||
+            tool === 'bridge_lightup'
+          ) {
+            coords = computeRectCoords(dragStartCoord, currentHoverCoord);
+          }
+          onApplyRef.current(tool, coords);
         }
-        onApplyRef.current(tool, coords);
-      } else if (tool === 'inspect' && currentHoverCoord) {
+      } else if (tool === 'inspect' && distMoved < 10 && currentHoverCoord) {
         const tile = cityRef.current.grid[currentHoverCoord.z][currentHoverCoord.x];
         onSelectRef.current(
           tile.structure !== 'none' ||
             tile.zone !== null ||
             tile.elevatedRoad !== null ||
+            tile.hasRail ||
             tile.hasWaterPipe ||
-            tile.hasPowerCable
+            tile.hasPowerCable ||
+            tile.hasCanal ||
+            tile.hasSubwayTunnel
             ? currentHoverCoord
             : null,
         );
@@ -1740,6 +2406,13 @@ export const CityViewport: React.FC<CityViewportProps> = ({
       } else {
         onPointerLeave();
       }
+    };
+
+    const onPointerCancel = (e: PointerEvent) => {
+      if (e.pointerType === 'touch') {
+        activeTouchPointers.delete(e.pointerId);
+      }
+      onPointerLeave();
     };
 
     const onPointerLeave = () => {
@@ -1776,6 +2449,8 @@ export const CityViewport: React.FC<CityViewportProps> = ({
     domEl.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointermove', onWindowPointerMove);
     window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
+    domEl.addEventListener('pointercancel', onPointerCancel);
     domEl.addEventListener('pointerleave', onPointerLeave);
     domEl.addEventListener('contextmenu', onContextMenu);
     domEl.addEventListener('webglcontextlost', onContextLost);
@@ -1786,10 +2461,12 @@ export const CityViewport: React.FC<CityViewportProps> = ({
     const resizeObserver = new ResizeObserver(() => {
       const w = container.clientWidth || window.innerWidth;
       const h = container.clientHeight || window.innerHeight;
-      if (w === lastW && h === lastH) return;
+      if (w <= 0 || h <= 0 || (w === lastW && h === lastH)) return;
       lastW = w;
       lastH = h;
-      camera.aspect = w / h;
+      const asp = w / h;
+      camera.aspect = asp;
+      camera.fov = asp < 0.8 ? 50 : 44;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
       if (isSoftwareGl && !disposed) {
@@ -1808,7 +2485,18 @@ export const CityViewport: React.FC<CityViewportProps> = ({
     let lastTime = performance.now();
     let titleAngle = 0.5;
     let smokeAccum = 0;
+    let wakeAccum = 0;
     let prevScreenState: GameScreenState = screenRef.current;
+    let savedOrbitPose: { pos: THREE.Vector3; target: THREE.Vector3 } | null = null;
+    let prevCameraMode: CameraViewMode = cameraViewModeRef.current;
+
+    onViewportReadyRef.current?.({
+      captureNightPhoto: () => {
+        if (disposed) return null;
+        renderer.render(scene, camera);
+        return renderer.domElement.toDataURL('image/png');
+      },
+    });
 
     const afterDraw = (cb: () => void) => {
       const gl = renderer.getContext() as WebGL2RenderingContext;
@@ -1832,23 +2520,26 @@ export const CityViewport: React.FC<CityViewportProps> = ({
       frameId = window.setTimeout(poll, 5);
     };
 
-    let syncedTimeMode: TimeOfDayMode | null = null;
-    const applyAtmosphereLighting = (mode: TimeOfDayMode) => {
-      if (mode === syncedTimeMode) return;
-      syncedTimeMode = mode;
+    let syncedTimeWeatherKey = '';
+    const applyAtmosphereLighting = (mode: TimeOfDayMode, weather: string) => {
+      const twKey = `${mode}:${weather}`;
+      if (twKey === syncedTimeWeatherKey) return;
+      syncedTimeWeatherKey = twKey;
+      const isRain = weather === 'heavy_rain';
+      const isDrought = weather === 'drought';
       const fog = scene.fog as THREE.FogExp2;
       if (mode === 'sunset') {
-        skyHorizonColor.setHex(0xf3b384);
-        fog.color.setHex(0xe8a97e);
-        fog.density = 0.0024;
-        skyMat.uniforms.uTopColor.value.setHex(0x28366b);
-        skyMat.uniforms.uMidColor.value.setHex(0xd97757);
-        skyMat.uniforms.uHorizonColor.value.setHex(0xf6bd88);
+        skyHorizonColor.setHex(isRain ? 0x6b7280 : 0xf3b384);
+        fog.color.setHex(isRain ? 0x6b7280 : 0xe8a97e);
+        fog.density = isRain ? 0.0036 : 0.0024;
+        skyMat.uniforms.uTopColor.value.setHex(isRain ? 0x1e293b : 0x28366b);
+        skyMat.uniforms.uMidColor.value.setHex(isRain ? 0x475569 : 0xd97757);
+        skyMat.uniforms.uHorizonColor.value.setHex(isRain ? 0x64748b : 0xf6bd88);
         skyMat.uniforms.uSunColor.value.setHex(0xffd089);
         sunDir.set(92, 26, 44).normalize();
         sunLight.position.set(92, 26, 44);
         sunLight.color.setHex(0xffb470);
-        sunLight.intensity = 1.85;
+        sunLight.intensity = isRain ? 1.1 : 1.85;
         hemiLight.color.setHex(0xfdba74);
         hemiLight.groundColor.setHex(0x2b2538);
         hemiLight.intensity = 0.65;
@@ -1859,7 +2550,7 @@ export const CityViewport: React.FC<CityViewportProps> = ({
       } else if (mode === 'night') {
         skyHorizonColor.setHex(0x0f1b33);
         fog.color.setHex(0x0d182e);
-        fog.density = 0.0026;
+        fog.density = isRain ? 0.0034 : 0.0026;
         skyMat.uniforms.uTopColor.value.setHex(0x040814);
         skyMat.uniforms.uMidColor.value.setHex(0x0c1934);
         skyMat.uniforms.uHorizonColor.value.setHex(0x17284a);
@@ -1876,24 +2567,24 @@ export const CityViewport: React.FC<CityViewportProps> = ({
         waterMat.color.setHex(0x072c48);
         renderer.toneMappingExposure = 1.18;
       } else {
-        skyHorizonColor.setHex(0xd7e7f4);
-        fog.color.setHex(0xd7e7f4);
-        fog.density = 0.0021;
-        skyMat.uniforms.uTopColor.value.setHex(0x3a76be);
-        skyMat.uniforms.uMidColor.value.setHex(0x8bc2ea);
-        skyMat.uniforms.uHorizonColor.value.setHex(0xd7e7f4);
-        skyMat.uniforms.uSunColor.value.setHex(0xfff4d6);
+        skyHorizonColor.setHex(isRain ? 0x94a3b8 : isDrought ? 0xf3e4c2 : 0xd7e7f4);
+        fog.color.setHex(isRain ? 0x94a3b8 : isDrought ? 0xedd6ae : 0xd7e7f4);
+        fog.density = isRain ? 0.0038 : 0.0021;
+        skyMat.uniforms.uTopColor.value.setHex(isRain ? 0x334155 : isDrought ? 0x6082a6 : 0x3a76be);
+        skyMat.uniforms.uMidColor.value.setHex(isRain ? 0x64748b : isDrought ? 0xd9c29c : 0x8bc2ea);
+        skyMat.uniforms.uHorizonColor.value.setHex(isRain ? 0x94a3b8 : isDrought ? 0xf3e4c2 : 0xd7e7f4);
+        skyMat.uniforms.uSunColor.value.setHex(isDrought ? 0xffe49c : 0xfff4d6);
         sunDir.set(72, 64, 52).normalize();
         sunLight.position.set(72, 66, 52);
-        sunLight.color.setHex(0xfff0d4);
-        sunLight.intensity = 2.05;
-        hemiLight.color.setHex(0xa5d8ff);
-        hemiLight.groundColor.setHex(0x3b4f2b);
-        hemiLight.intensity = 0.78;
+        sunLight.color.setHex(isRain ? 0xcbd5e1 : isDrought ? 0xffe4b0 : 0xfff0d4);
+        sunLight.intensity = isRain ? 1.2 : isDrought ? 2.25 : 2.05;
+        hemiLight.color.setHex(isRain ? 0x94a3b8 : 0xa5d8ff);
+        hemiLight.groundColor.setHex(isDrought ? 0x6b5c34 : 0x3b4f2b);
+        hemiLight.intensity = isRain ? 0.68 : 0.78;
         rimLight.color.setHex(0x93c5fd);
         rimLight.intensity = 0.52;
-        waterMat.color.setHex(0x0b6fa4);
-        renderer.toneMappingExposure = 1.08;
+        waterMat.color.setHex(isRain ? 0x0b4f78 : 0x0b6fa4);
+        renderer.toneMappingExposure = isDrought ? 1.12 : 1.08;
       }
       skyMat.uniforms.uSunDir.value.copy(sunDir);
     };
@@ -1904,7 +2595,8 @@ export const CityViewport: React.FC<CityViewportProps> = ({
       const dt = Math.min((now - lastTime) / 1000, 0.05);
       lastTime = now;
 
-      applyAtmosphereLighting(timeOfDayRef.current);
+      const curWeather = cityRef.current.weather?.current ?? 'clear';
+      applyAtmosphereLighting(timeOfDayRef.current, curWeather);
 
       if (pendingPointer) {
         const pp = pendingPointer;
@@ -1915,52 +2607,88 @@ export const CityViewport: React.FC<CityViewportProps> = ({
       syncCityMeshes();
 
       const sel = selectedTileRef.current;
-      if (sel && screenRef.current === 'playing') {
-        const { wx, wz } = gridToWorldCenter(sel.x, sel.z);
+      if (sel && screenRef.current === 'playing' && toolRef.current !== 'merge') {
         const selTile = cityRef.current.grid[sel.z][sel.x];
-        const baseY = selTile.elevatedRoad
-          ? currentElevDeckY[sel.z * GRID_SIZE + sel.x]
-          : isWaterTile(selTile)
+        const originX = selTile.merged ? selTile.merged.originX : sel.x;
+        const originZ = selTile.merged ? selTile.merged.originZ : sel.z;
+        const originTile = cityRef.current.grid[originZ]?.[originX] ?? selTile;
+        const spanX = originTile.merged ? originTile.merged.spanX : 1;
+        const spanZ = originTile.merged ? originTile.merged.spanZ : 1;
+        const { wx, wz } = gridToWorldCenter(originX, originZ);
+        const centerWx = wx + ((spanX - 1) * TILE_SIZE) / 2;
+        const centerWz = wz + ((spanZ - 1) * TILE_SIZE) / 2;
+        const baseY = originTile.elevatedRoad
+          ? currentElevDeckY[originZ * GRID_SIZE + originX]
+          : isWaterTile(originTile)
             ? 0
-            : sampleSmoothTerrainHeight(cityRef.current.grid, wx, wz);
+            : sampleSmoothTerrainHeight(cityRef.current.grid, centerWx, centerWz);
+        const isMega = spanX === 2 && spanZ === 2;
         const boxH =
-          selTile.structure === 'none' || selTile.structure === 'road' || selTile.elevatedRoad
+          originTile.structure === 'none' || originTile.structure === 'road' || originTile.elevatedRoad
             ? 0.25
-            : selTile.level === 3
-              ? 8.4
-              : selTile.level === 2
-                ? 4.4
-                : 2.6;
+            : isMega
+              ? 13.5
+              : originTile.level === 3
+                ? 8.4
+                : originTile.level === 2
+                  ? 4.4
+                  : 2.6;
         selectGroup.visible = true;
-        selectGroup.position.set(wx, baseY, wz);
-        selectOutline.scale.set(1, boxH, 1);
+        selectGroup.position.set(centerWx, baseY, centerWz);
+        selectOutline.scale.set(spanX, boxH, spanZ);
         selectOutline.position.y = boxH / 2 + 0.04;
       } else {
         selectGroup.visible = false;
       }
 
-      if (screenRef.current === 'title') {
-        titleAngle += dt * 0.14;
-        camera.position.set(Math.cos(titleAngle) * 58, 25, Math.sin(titleAngle) * 58);
-        camera.lookAt(0, 3.0, -4);
-        controls.enabled = false;
-      } else {
-        if (prevScreenState === 'title' || resetCamRef.current) {
-          resetCamRef.current = false;
-          camera.position.set(48, 30, 52);
-          controls.target.set(0, 1.5, 0);
-        }
-        controls.enabled = true;
-        controls.update();
-      }
-      prevScreenState = screenRef.current;
+      // 2-step Horizontal Merge visual guidance
+      const mf = mergeFirstTileRef.current;
+      if (toolRef.current === 'merge' && mf && screenRef.current === 'playing') {
+        const ft = cityRef.current.grid[mf.z]?.[mf.x];
+        if (ft && ft.structure !== 'none') {
+          mergeHighlightGroup.visible = true;
+          const fw = gridToWorldCenter(mf.x, mf.z);
+          const fy = isWaterTile(ft) ? 0.1 : sampleSmoothTerrainHeight(cityRef.current.grid, fw.wx, fw.wz) + 0.12;
+          mergeFirstPad.position.set(fw.wx, fy, fw.wz);
+          mergeFirstEdge.position.set(fw.wx, fy + 2.2, fw.wz);
+          mergeFirstEdge.scale.set(1, 4.4, 1);
 
-      textures.waterBump.offset.x = (textures.waterBump.offset.x + dt * 0.015) % 1;
-      textures.waterBump.offset.y = (textures.waterBump.offset.y + dt * 0.01) % 1;
+          const leftOk = mf.x > 0 && canMergeBuildings(cityRef.current, mf.x, mf.z, mf.x - 1, mf.z).ok;
+          const rightOk = mf.x < GRID_SIZE - 1 && canMergeBuildings(cityRef.current, mf.x, mf.z, mf.x + 1, mf.z).ok;
+          mergeLeftPad.visible = leftOk;
+          mergeLeftEdge.visible = leftOk;
+          if (leftOk) {
+            const lw = gridToWorldCenter(mf.x - 1, mf.z);
+            const ly = sampleSmoothTerrainHeight(cityRef.current.grid, lw.wx, lw.wz) + 0.12;
+            mergeLeftPad.position.set(lw.wx, ly, lw.wz);
+            mergeLeftEdge.position.set(lw.wx, ly + 2.2, lw.wz);
+            mergeLeftEdge.scale.set(1, 4.4, 1);
+          }
+          mergeRightPad.visible = rightOk;
+          mergeRightEdge.visible = rightOk;
+          if (rightOk) {
+            const rw = gridToWorldCenter(mf.x + 1, mf.z);
+            const ry = sampleSmoothTerrainHeight(cityRef.current.grid, rw.wx, rw.wz) + 0.12;
+            mergeRightPad.position.set(rw.wx, ry, rw.wz);
+            mergeRightEdge.position.set(rw.wx, ry + 2.2, rw.wz);
+            mergeRightEdge.scale.set(1, 4.4, 1);
+          }
+        } else {
+          mergeHighlightGroup.visible = false;
+        }
+      } else {
+        mergeHighlightGroup.visible = false;
+      }
 
       const tSec = now * 0.001;
       for (const r of animatedRotors) {
         r.rotation.z -= dt * 2.6;
+      }
+      for (const w of animatedWheels) {
+        w.rotation.z += dt * 0.55;
+      }
+      for (const c of animatedCarousels) {
+        c.rotation.y += dt * 1.15;
       }
       for (const b of animatedBeacons) {
         b.rotation.y += dt * 7.5;
@@ -1968,23 +2696,377 @@ export const CityViewport: React.FC<CityViewportProps> = ({
       for (const j of animatedJets) {
         j.scale.y = 0.75 + Math.sin(tSec * 6.5) * 0.25;
       }
+      for (const lh of animatedLighthouses) {
+        lh.visible = timeOfDayRef.current === 'night' || timeOfDayRef.current === 'sunset';
+        lh.rotation.y += dt * 1.45;
+      }
       for (let i = 0; i < warningMeshes.length; i++) {
         const w = warningMeshes[i];
         w.position.y = (w.userData.baseY as number) + Math.sin(tSec * 3.5 + i) * 0.25;
       }
 
-      // Animate vehicles with authentic congestion slow-downs, bumper-to-bumper queuing, & glowing red brake lights
-      const routes = cityRef.current.activeCarRoutes;
+      // Animate airplane & helicopter
+      if (hasAirport) {
+        airplaneMesh.visible = true;
+        const apAngle = tSec * 0.26;
+        const nextApAngle = apAngle + 0.04;
+        const ax = Math.cos(apAngle) * 44;
+        const az = Math.sin(apAngle) * 44;
+        const ay = 26 + Math.sin(tSec * 0.8) * 1.4;
+        const nax = Math.cos(nextApAngle) * 44;
+        const naz = Math.sin(nextApAngle) * 44;
+        airplaneMesh.position.set(ax, ay, az);
+        airplaneMesh.rotation.order = 'YXZ';
+        airplaneMesh.rotation.y = Math.atan2(nax - ax, naz - az);
+        airplaneMesh.rotation.z = 0.24;
+      } else {
+        airplaneMesh.visible = false;
+      }
+
+      if (hasHeliport) {
+        helicopterMesh.visible = true;
+        const isNightHeli = (cityRef.current.nightHeliActiveDays ?? 0) > 0 || (cityRef.current.fireworksHeliActiveDays ?? 0) > 0;
+        const hAngle = tSec * (isNightHeli ? 0.34 : 0.24);
+        const nextHAngle = hAngle + 0.05;
+        const rad = isNightHeli ? 26 : 18;
+        const cx = isNightHeli ? 0 : heliOriginWorld.wx;
+        const cz = isNightHeli ? 0 : heliOriginWorld.wz;
+        const hx = cx + Math.cos(hAngle) * rad;
+        const hz = cz + Math.sin(hAngle) * rad;
+        const hy = (isNightHeli ? 15.5 : 11.5) + Math.sin(tSec * 1.3) * 0.8;
+        const nhx = cx + Math.cos(nextHAngle) * rad;
+        const nhz = cz + Math.sin(nextHAngle) * rad;
+        helicopterMesh.position.set(hx, hy, hz);
+        helicopterMesh.rotation.order = 'YXZ';
+        helicopterMesh.rotation.y = Math.atan2(nhx - hx, nhz - hz);
+        helicopterMesh.rotation.x = 0.1;
+        const hRotor = helicopterMesh.userData.rotor as THREE.Group | undefined;
+        if (hRotor) hRotor.rotation.y += dt * 20;
+      } else {
+        helicopterMesh.visible = false;
+      }
+
+      // Animate live Tracked Citizen / Sister-City Exchange Student walker
+      const activeTracker =
+        cameraViewModeRef.current === 'follow_student'
+          ? cityRef.current.trackedStudent ?? cityRef.current.trackedCitizen
+          : cityRef.current.trackedCitizen ?? cityRef.current.trackedStudent;
+      if (
+        activeTracker &&
+        (cameraViewModeRef.current === 'follow_citizen' || cameraViewModeRef.current === 'follow_student')
+      ) {
+        trackedWalkerGroup.visible = true;
+        const hw = gridToWorldCenter(activeTracker.homeX, activeTracker.homeZ);
+        const dw = gridToWorldCenter(activeTracker.destX, activeTracker.destZ);
+        const distTiles = Math.max(2, Math.abs(activeTracker.destX - activeTracker.homeX) + Math.abs(activeTracker.destZ - activeTracker.homeZ));
+        const cycle = (tSec * (WALK_SPEED / distTiles)) % 2;
+        const u = cycle <= 1 ? cycle : 2 - cycle;
+        const wx = hw.wx + (dw.wx - hw.wx) * u;
+        const wz = hw.wz + (dw.wz - hw.wz) * u;
+        const wy = Math.max(WATER_LEVEL + 0.08, sampleSmoothTerrainHeight(cityRef.current.grid, wx, wz));
+        trackedWalkerGroup.position.set(wx, wy + Math.abs(Math.sin(tSec * 9)) * 0.06, wz);
+        trackedWalkerGroup.rotation.y = Math.atan2(dw.wx - hw.wx, dw.wz - hw.wz) + (cycle > 1 ? Math.PI : 0);
+        walkerBodyMat.color.setHex(cameraViewModeRef.current === 'follow_student' ? 0xec4899 : 0x0ea5e9);
+      } else {
+        trackedWalkerGroup.visible = false;
+      }
+
+      // Animate Waterbuses along canal & river routes + wake spray
+      const wbRoutes = cityRef.current.waterbusRoutes ?? [];
+      wakeAccum += dt;
+      for (let i = 0; i < waterbusAgents.length; i++) {
+        const wb = waterbusAgents[i];
+        const route = wbRoutes[wb.routeIdx];
+        if (!route || route.path.length < 2) {
+          wb.mesh.visible = false;
+          continue;
+        }
+        wb.mesh.visible = true;
+        const maxSeg = route.path.length - 1;
+        const step = dt * (wb.speed * 0.45);
+        if (route.isLoop) {
+          wb.progress = (wb.progress + step) % maxSeg;
+        } else {
+          wb.progress += step * wb.direction;
+          if (wb.progress >= maxSeg) {
+            wb.progress = maxSeg - 0.001;
+            wb.direction = -1;
+          } else if (wb.progress <= 0) {
+            wb.progress = 0.001;
+            wb.direction = 1;
+          }
+        }
+        const segIdx = Math.min(maxSeg - 1, Math.max(0, Math.floor(wb.progress)));
+        const frac = wb.progress - segIdx;
+        const a = route.path[segIdx];
+        const b = route.path[Math.min(segIdx + 1, route.path.length - 1)];
+        const ca = gridToWorldCenter(a.x, a.z);
+        const cb = gridToWorldCenter(b.x, b.z);
+        const dx = (cb.wx - ca.wx) * (route.isLoop ? 1 : wb.direction);
+        const dz = (cb.wz - ca.wz) * (route.isLoop ? 1 : wb.direction);
+        const wx = ca.wx + (cb.wx - ca.wx) * frac;
+        const wz = ca.wz + (cb.wz - ca.wz) * frac;
+        const yaw = Math.atan2(dx, dz);
+        wb.mesh.position.set(wx, WATER_LEVEL + 0.05 + Math.sin(tSec * 2.5 + i) * 0.03, wz);
+        wb.mesh.rotation.order = 'YXZ';
+        wb.mesh.rotation.y = yaw;
+        wb.mesh.rotation.z = Math.sin(tSec * 2.2 + i) * 0.04;
+
+        if (wakeAccum >= 0.09) {
+          const wp = wakePool[wakeCursor];
+          wakeCursor = (wakeCursor + 1) % MAX_WAKE;
+          wp.active = true;
+          wp.x = wx - Math.sin(yaw) * 1.1;
+          wp.y = WATER_LEVEL + 0.05;
+          wp.z = wz - Math.cos(yaw) * 1.1;
+          wp.vx = (Math.random() - 0.5) * 0.4;
+          wp.vz = (Math.random() - 0.5) * 0.4;
+          wp.age = 0;
+          wp.maxAge = 0.85;
+        }
+      }
+      if (wakeAccum >= 0.09) wakeAccum = 0;
+      for (let i = 0; i < MAX_WAKE; i++) {
+        const wp = wakePool[i];
+        if (!wp.active) {
+          _vec3B.set(0, -200, 0);
+          _scaleVec.set(0.001, 0.001, 0.001);
+          _quat.identity();
+          _mat4.compose(_vec3B, _quat, _scaleVec);
+          wakeInst.setMatrixAt(i, _mat4);
+          continue;
+        }
+        wp.age += dt;
+        if (wp.age >= wp.maxAge) {
+          wp.active = false;
+          continue;
+        }
+        wp.x += wp.vx * dt;
+        wp.z += wp.vz * dt;
+        const sc = 0.55 + (wp.age / wp.maxAge) * 1.1;
+        _vec3B.set(wp.x, wp.y, wp.z);
+        _scaleVec.set(sc, 0.25, sc);
+        _quat.identity();
+        _mat4.compose(_vec3B, _quat, _scaleVec);
+        wakeInst.setMatrixAt(i, _mat4);
+      }
+      wakeInst.instanceMatrix.needsUpdate = true;
+
+      // Animate Subway trains in underground corridors
+      const subRoutes = cityRef.current.subwayRoutes ?? [];
+      subwaysRoot.visible = syncedShowSubway;
+      if (syncedShowSubway) {
+        for (let i = 0; i < subwayAgents.length; i++) {
+          const sa = subwayAgents[i];
+          const sRoute = subRoutes[sa.routeIdx];
+          if (!sRoute || sRoute.path.length < 2) {
+            sa.mesh.visible = false;
+            continue;
+          }
+          sa.mesh.visible = true;
+          const maxSeg = sRoute.path.length - 1;
+          sa.progress = (sa.progress + dt * sRoute.speed * 0.65) % maxSeg;
+          for (let c = 0; c < sa.cars.length; c++) {
+            const carMesh = sa.cars[c];
+            const carProg = (sa.progress - c * 0.55 + maxSeg) % maxSeg;
+            const segIdx = Math.floor(carProg);
+            const frac = carProg - segIdx;
+            const a = sRoute.path[segIdx];
+            const b = sRoute.path[Math.min(segIdx + 1, sRoute.path.length - 1)];
+            const ca = gridToWorldCenter(a.x, a.z);
+            const cb = gridToWorldCenter(b.x, b.z);
+            carMesh.position.set(ca.wx + (cb.wx - ca.wx) * frac, -0.68, ca.wz + (cb.wz - ca.wz) * frac);
+            carMesh.rotation.order = 'YXZ';
+            carMesh.rotation.y = Math.atan2(cb.wx - ca.wx, cb.wz - ca.wz);
+          }
+        }
+      }
+
+      // Rain weather particle animation
+      if (curWeather === 'heavy_rain' && screenRef.current !== 'title') {
+        rainInst.visible = true;
+        for (let i = 0; i < MAX_RAIN; i++) {
+          const rs = rainSeeds[i];
+          rs.y -= rs.speed * dt;
+          if (rs.y < 0) rs.y += 40;
+          _vec3B.set(controls.target.x + rs.x, rs.y, controls.target.z + rs.z);
+          _quat.setFromEuler(_euler.set(0, 0, 0.14));
+          _scaleVec.set(1, 1, 1);
+          _mat4.compose(_vec3B, _quat, _scaleVec);
+          rainInst.setMatrixAt(i, _mat4);
+        }
+        rainInst.instanceMatrix.needsUpdate = true;
+      } else {
+        rainInst.visible = false;
+      }
+
+      // Night Fireworks animation (radial 3D sparkling bursts)
+      const showFireworks =
+        Boolean(cityRef.current.fireworksTonight || (cityRef.current.fireworksHeliActiveDays ?? 0) > 0) &&
+        (timeOfDayRef.current === 'night' || timeOfDayRef.current === 'sunset');
+      if (showFireworks) {
+        fireworkInst.visible = true;
+        for (let b = 0; b < 3; b++) {
+          const cycle = (tSec * 0.65 + b * 0.34) % 1;
+          const originX = (b - 1) * 20 - 8;
+          const originY = 17 + (b % 2) * 5;
+          const originZ = -12 + b * 12;
+          const radius = cycle * 11.5;
+          const fall = cycle * cycle * 3.8;
+          const sparkScale = Math.max(0.05, (1 - cycle) * 1.45);
+          const colHex = FIREWORK_COLORS[(Math.floor(tSec * 0.65 + b * 0.34) + b * 2) % FIREWORK_COLORS.length];
+          _color.setHex(colHex);
+          for (let k = 0; k < 60; k++) {
+            const idx = b * 60 + k;
+            const d = fwBurstDirs[k];
+            _vec3B.set(originX + d.dx * radius, originY + d.dy * radius - fall, originZ + d.dz * radius);
+            _quat.identity();
+            _scaleVec.set(sparkScale, sparkScale, sparkScale);
+            _mat4.compose(_vec3B, _quat, _scaleVec);
+            fireworkInst.setMatrixAt(idx, _mat4);
+            fireworkInst.setColorAt(idx, _color);
+          }
+        }
+        fireworkInst.instanceMatrix.needsUpdate = true;
+        if (fireworkInst.instanceColor) fireworkInst.instanceColor.needsUpdate = true;
+      } else {
+        fireworkInst.visible = false;
+      }
+
+      // Camera View Mode Control
+      const camMode = cameraViewModeRef.current;
+      if (camMode !== prevCameraMode) {
+        if (prevCameraMode === 'orbit' && camMode !== 'orbit') {
+          savedOrbitPose = {
+            pos: camera.position.clone(),
+            target: controls.target.clone(),
+          };
+          povLookYaw = 0;
+          povLookPitch = 0;
+        } else if (camMode === 'orbit' && savedOrbitPose) {
+          camera.position.copy(savedOrbitPose.pos);
+          controls.target.copy(savedOrbitPose.target);
+          savedOrbitPose = null;
+          povLookYaw = 0;
+          povLookPitch = 0;
+        }
+        prevCameraMode = camMode;
+      }
+
+      if (cameraOverrideRef.current) {
+        const ov = cameraOverrideRef.current;
+        camera.position.set(ov.position[0], ov.position[1], ov.position[2]);
+        camera.lookAt(ov.target[0], ov.target[1], ov.target[2]);
+        controls.enabled = false;
+      } else if (screenRef.current === 'title') {
+        titleAngle += dt * 0.14;
+        camera.position.set(Math.cos(titleAngle) * 58, 25, Math.sin(titleAngle) * 58);
+        camera.lookAt(0, 3.0, -4);
+        controls.enabled = false;
+      } else if (camMode !== 'orbit') {
+        controls.enabled = false;
+        if (camMode === 'waterbus_pov') {
+          const leadBoat = waterbusAgents[0]?.mesh.visible ? waterbusAgents[0].mesh : riverBoats[0].group;
+          const heading = leadBoat.rotation.y + povLookYaw;
+          _vec3.set(leadBoat.position.x, leadBoat.position.y + 1.35, leadBoat.position.z);
+          camera.position.copy(_vec3);
+          _vec3C.set(
+            _vec3.x + Math.sin(heading) * 16,
+            _vec3.y + 0.6 + povLookPitch * 8,
+            _vec3.z + Math.cos(heading) * 16,
+          );
+          camera.lookAt(_vec3C);
+        } else if (camMode === 'fireworks_heli_pov') {
+          const base = helicopterMesh.visible ? helicopterMesh.position : _vec3.set(-18, 16, 18);
+          camera.position.set(base.x, base.y - 0.6, base.z);
+          const yaw = Math.atan2(-base.x, -base.z) + povLookYaw;
+          _vec3C.set(
+            base.x + Math.sin(yaw) * 28,
+            11 + povLookPitch * 14,
+            base.z + Math.cos(yaw) * 28,
+          );
+          camera.lookAt(_vec3C);
+        } else {
+          // follow_citizen or follow_student
+          const targetPos = trackedWalkerGroup.visible
+            ? trackedWalkerGroup.position
+            : _vec3.set(0, 1, 0);
+          const behindAngle = trackedWalkerGroup.rotation.y + Math.PI + povLookYaw;
+          camera.position.set(
+            targetPos.x + Math.sin(behindAngle) * 5.2,
+            targetPos.y + 3.4 + povLookPitch * 2.5,
+            targetPos.z + Math.cos(behindAngle) * 5.2,
+          );
+          camera.lookAt(targetPos.x, targetPos.y + 0.7, targetPos.z);
+        }
+      } else {
+        if (prevScreenState === 'title' || resetCamRef.current) {
+          resetCamRef.current = false;
+          const narrow = (container.clientWidth || window.innerWidth) < 640;
+          camera.position.set(narrow ? 56 : 48, narrow ? 38 : 30, narrow ? 60 : 52);
+          controls.target.set(0, 1.5, 0);
+        }
+        if (pendingCamActionsRef.current.length > 0) {
+          const actions = pendingCamActionsRef.current.splice(0, pendingCamActionsRef.current.length);
+          for (const act of actions) {
+            _vec3.copy(camera.position).sub(controls.target);
+            if (act === 'rotateLeft') {
+              _vec3.applyAxisAngle(_upAxis, -Math.PI / 4);
+            } else if (act === 'rotateRight') {
+              _vec3.applyAxisAngle(_upAxis, Math.PI / 4);
+            } else if (act === 'zoomIn') {
+              const len = Math.max(controls.minDistance, _vec3.length() * 0.78);
+              _vec3.setLength(len);
+            } else if (act === 'zoomOut') {
+              const len = Math.min(controls.maxDistance, _vec3.length() * 1.28);
+              _vec3.setLength(len);
+            }
+            camera.position.copy(controls.target).add(_vec3);
+          }
+        }
+        const touchPan = toolRef.current === 'inspect' || mobileTouchModeRef.current === 'pan';
+        controls.touches.ONE = touchPan ? THREE.TOUCH.PAN : (null as unknown as THREE.TOUCH);
+        controls.touches.TWO = THREE.TOUCH.DOLLY_PAN;
+        controls.enabled = true;
+        controls.update();
+
+        // Keep start anchor ring visible when 2-click line placement is waiting for destination click/tap
+        if (lineAnchorRef.current && !snapStartRing.visible) {
+          const ac = lineAnchorRef.current;
+          const at = cityRef.current.grid[ac.z]?.[ac.x];
+          if (at) {
+            const aw = gridToWorldCenter(ac.x, ac.z);
+            const ab = isWaterTile(at) ? 0 : sampleSmoothTerrainHeight(cityRef.current.grid, aw.wx, aw.wz);
+            const ay =
+              toolRef.current === 'road'
+                ? roadElevRef.current === 2
+                  ? Math.max(2.48, ab + 2.05)
+                  : roadElevRef.current === 1
+                    ? Math.max(1.32, ab + 1.15)
+                    : ab + 0.08
+                : ab + 0.05;
+            snapStartRing.visible = true;
+            snapStartRing.position.set(aw.wx, ay + 0.2, aw.wz);
+          }
+        }
+      }
+      prevScreenState = screenRef.current;
+
+      textures.waterBump.offset.x = (textures.waterBump.offset.x + dt * 0.015) % 1;
+      textures.waterBump.offset.y = (textures.waterBump.offset.y + dt * 0.01) % 1;
+
+      // Animate round-trip vehicles: drive outbound -> brief errand/parking dwell -> drive back home cleanly without disappearing
       const grid = cityRef.current.grid;
       for (let i = 0; i < carAgents.length; i++) {
         const ag = carAgents[i];
-        const route = routes[ag.routeIdx];
+        const route = ag.route;
         if (!route || route.path.length < 2) {
           ag.mesh.visible = false;
           continue;
         }
         ag.mesh.visible = true;
         const maxSeg = route.path.length - 1;
+        const turnaround = route.turnaroundIdx ?? Math.floor(maxSeg / 2);
         const curIdx = Math.min(maxSeg - 1, Math.floor(ag.progress));
         const curNode = route.path[curIdx];
         const nextNode = route.path[Math.min(curIdx + 1, route.path.length - 1)];
@@ -1996,34 +3078,53 @@ export const CityViewport: React.FC<CityViewportProps> = ({
           nextNode.elevation && nextTile.elevatedRoad ? nextTile.elevatedRoad.trafficLoad : nextTile.trafficLoad;
         const localLoad = Math.max(curLoad, nextLoad);
 
-        // Congestion slow-down + stop-and-go pulse + bumper-to-bumper queue spacing check
         let speedMult = 1.0;
-        if (localLoad >= 70) {
-          // Bumper-to-bumper crawl (alternating brief stops and slow inching)
+        if (ag.dwellTimer > 0) {
+          ag.dwellTimer = Math.max(0, ag.dwellTimer - dt);
+          speedMult = 0;
+        } else if (localLoad >= 70) {
           speedMult = 0.03 + 0.11 * Math.max(0, Math.sin(tSec * 2.1 + i * 0.9));
         } else if (localLoad >= 35) {
           speedMult = 0.42;
         }
 
-        // Prevent cars on the same route from clipping through the car immediately ahead
-        for (let j = 0; j < carAgents.length; j++) {
-          if (j === i || carAgents[j].routeIdx !== ag.routeIdx) continue;
-          const gap = (carAgents[j].progress - ag.progress + maxSeg) % maxSeg;
-          if (gap > 0 && gap < 0.25) {
-            speedMult = 0;
-            break;
+        if (speedMult > 0) {
+          for (let j = 0; j < carAgents.length; j++) {
+            if (j === i || carAgents[j].routeKey !== ag.routeKey) continue;
+            const gap = (carAgents[j].progress - ag.progress + maxSeg) % maxSeg;
+            if (gap > 0 && gap < 0.25) {
+              speedMult = 0;
+              break;
+            }
           }
         }
 
+        const prevProg = ag.progress;
         ag.progress += dt * route.speed * speedMult;
-        if (ag.progress >= maxSeg) {
-          ag.progress %= maxSeg;
+
+        if (!ag.dwellDoneTurnaround && turnaround > 0 && prevProg < turnaround && ag.progress >= turnaround) {
+          ag.progress = turnaround;
+          ag.dwellTimer = 0.35;
+          ag.dwellDoneTurnaround = true;
         }
 
-        const segIdx = Math.floor(ag.progress);
-        const frac = ag.progress - segIdx;
-        const a = route.path[segIdx];
-        const b = route.path[Math.min(segIdx + 1, route.path.length - 1)];
+        if (ag.progress >= maxSeg) {
+          ag.progress %= maxSeg;
+          ag.dwellDoneTurnaround = false;
+          ag.dwellTimer = 0.3;
+          if (ag.pendingRoute && ag.pendingRoute.path.length >= 2) {
+            ag.route = ag.pendingRoute;
+            ag.pendingRoute = null;
+          }
+        }
+
+        const activeRoute = ag.route;
+        const activeMaxSeg = Math.max(1, activeRoute.path.length - 1);
+        const clampedProg = Math.min(activeMaxSeg - 0.0001, Math.max(0, ag.progress));
+        const segIdx = Math.floor(clampedProg);
+        const frac = clampedProg - segIdx;
+        const a = activeRoute.path[segIdx];
+        const b = activeRoute.path[Math.min(segIdx + 1, activeRoute.path.length - 1)];
         const ca = gridToWorldCenter(a.x, a.z);
         const cb = gridToWorldCenter(b.x, b.z);
 
@@ -2071,13 +3172,51 @@ export const CityViewport: React.FC<CityViewportProps> = ({
         const brakeMeshes = ag.mesh.userData.brakeMeshes as THREE.Mesh[] | undefined;
         if (brakeMeshes) {
           const targetBrakeMat = (
-            speedMult < 0.28 || localLoad >= 70
+            ag.dwellTimer <= 0 && (speedMult < 0.28 || localLoad >= 70)
               ? ag.mesh.userData.brakeGlowMat
               : ag.mesh.userData.brakeIdleMat
           ) as THREE.Material;
           for (const bm of brakeMeshes) {
             if (bm.material !== targetBrakeMat) bm.material = targetBrakeMat;
           }
+        }
+      }
+
+      // Animate articulated commuter trains along active rail corridors
+      const tRoutes = cityRef.current.activeTrainRoutes ?? [];
+      for (let i = 0; i < trainAgents.length; i++) {
+        const ta = trainAgents[i];
+        const tRoute = tRoutes[ta.routeIdx];
+        if (!tRoute || tRoute.path.length < 2) {
+          ta.mesh.visible = false;
+          continue;
+        }
+        ta.mesh.visible = true;
+        const maxSeg = tRoute.path.length - 1;
+        ta.progress = (ta.progress + dt * tRoute.speed) % maxSeg;
+
+        for (let c = 0; c < ta.cars.length; c++) {
+          const carMesh = ta.cars[c];
+          const carProg = (ta.progress - c * 0.56 + maxSeg) % maxSeg;
+          const segIdx = Math.floor(carProg);
+          const frac = carProg - segIdx;
+          const a = tRoute.path[segIdx];
+          const b = tRoute.path[Math.min(segIdx + 1, tRoute.path.length - 1)];
+          const ca = gridToWorldCenter(a.x, a.z);
+          const cb = gridToWorldCenter(b.x, b.z);
+          const dx = cb.wx - ca.wx;
+          const dz = cb.wz - ca.wz;
+          const cx = ca.wx + dx * frac;
+          const cz = ca.wz + dz * frac;
+          const tA = grid[a.z][a.x];
+          const tB = grid[b.z][b.x];
+          const yA = isWaterTile(tA) ? 0.34 : tA.terrainHeight + 0.19;
+          const yB = isWaterTile(tB) ? 0.34 : tB.terrainHeight + 0.19;
+          const cy = yA + (yB - yA) * frac;
+
+          carMesh.position.set(cx, cy, cz);
+          carMesh.rotation.order = 'YXZ';
+          carMesh.rotation.y = Math.atan2(dx, dz);
         }
       }
 
@@ -2217,6 +3356,8 @@ export const CityViewport: React.FC<CityViewportProps> = ({
       domEl.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointermove', onWindowPointerMove);
       window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      domEl.removeEventListener('pointercancel', onPointerCancel);
       domEl.removeEventListener('pointerleave', onPointerLeave);
       domEl.removeEventListener('contextmenu', onContextMenu);
       domEl.removeEventListener('webglcontextlost', onContextLost);
@@ -2276,6 +3417,20 @@ export const CityViewport: React.FC<CityViewportProps> = ({
       selectPadMat.dispose();
       selectBoxGeo.dispose();
       selectBoxMat.dispose();
+      mergeFirstMat.dispose();
+      mergeCandMat.dispose();
+      walkerBodyGeo.dispose();
+      walkerHeadGeo.dispose();
+      walkerPackGeo.dispose();
+      walkerBodyMat.dispose();
+      walkerHeadMat.dispose();
+      walkerPackMat.dispose();
+      wakeGeo.dispose();
+      wakeMat.dispose();
+      rainGeo.dispose();
+      rainMat.dispose();
+      fwGeo.dispose();
+      fwMat.dispose();
       ghostBoxGeo.dispose();
       ghostDashGeo.dispose();
       ghostPoolMat.dispose();
@@ -2287,11 +3442,13 @@ export const CityViewport: React.FC<CityViewportProps> = ({
       factory.dispose();
       textures.dispose();
       renderer.dispose();
+      onViewportReadyRef.current?.(null);
+      onCanvasReadyRef.current?.(null);
       if (domEl.parentNode === container) {
         container.removeChild(domEl);
       }
     };
-  }, []);
+  }, [preserveDrawingBuffer]);
 
   return (
     <div className="relative w-full h-full select-none overflow-hidden">
@@ -2300,6 +3457,29 @@ export const CityViewport: React.FC<CityViewportProps> = ({
         data-testid="city-canvas-mount"
         className="w-full h-full cursor-crosshair"
       />
+      {lineAnchor && screenState === 'playing' && (
+        <div
+          data-testid="line-anchor-banner"
+          className="pointer-events-auto fixed bottom-44 sm:bottom-40 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100vw-24px)] px-3 py-2 rounded-xl border shadow-xl flex items-center gap-2.5 text-xs font-bold"
+          style={{
+            backgroundColor: 'rgba(15, 23, 42, 0.94)',
+            borderColor: '#38bdf8',
+            color: '#f8fafc',
+          }}
+        >
+          <span className="text-sky-300 truncate">
+            始点 ({lineAnchor.x}, {lineAnchor.z}) 選択中 · 終点をクリックで接続（同地点で1マス）
+          </span>
+          <button
+            type="button"
+            data-testid="cancel-line-anchor-btn"
+            onClick={() => setLineAnchorState(null)}
+            className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 border border-slate-600 text-[11px] text-slate-200 shrink-0 cursor-pointer"
+          >
+            取消
+          </button>
+        </div>
+      )}
       {hoverInfo && screenState === 'playing' && (
         <div
           className="pointer-events-none absolute z-20 flex flex-col gap-1"

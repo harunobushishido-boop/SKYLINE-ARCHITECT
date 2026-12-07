@@ -2,64 +2,88 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyToolOnTiles,
-  computeLinePath,
   createInitialCityState,
-  setCityTaxRate,
-  stepSimulationDay,
-  takeCityLoan,
-  toggleCityOrdinance,
-  upgradeFacilityAt,
+  mergeBuildingsAt,
 } from './engine';
-import { deserializeCityState, serializeCityState } from './storage';
+import {
+  AUTOSAVE_BACKUP_KEY,
+  AUTOSAVE_STORAGE_KEY,
+  clearAutoSave,
+  getBestPopulationRecord,
+  loadAutoSave,
+  resetCityPreservingBestPop,
+  saveAutoSave,
+  saveBestPopulationRecord,
+} from './storage';
 
-test('serializeCityState and deserializeCityState round-trip preserves full city state and derived networks', () => {
-  const city = createInitialCityState('ミライ市');
-  applyToolOnTiles(city, 'road', computeLinePath({ x: 13, z: 18 }, { x: 20, z: 18 }), 0, true);
-  applyToolOnTiles(city, 'road', [{ x: 16, z: 17 }], 1, true);
-  applyToolOnTiles(city, 'solar_plant', [{ x: 13, z: 17 }]);
-  applyToolOnTiles(city, 'water_tower', [{ x: 14, z: 17 }]);
-  applyToolOnTiles(city, 'sewage_plant', [{ x: 14, z: 19 }]);
-  applyToolOnTiles(city, 'garbage_dump', [{ x: 16, z: 19 }]);
+function installMemoryStorage(): void {
+  const store = new Map<string, string>();
+  const mockStorage: Storage = {
+    get length() {
+      return store.size;
+    },
+    clear() {
+      store.clear();
+    },
+    getItem(key: string) {
+      return store.has(key) ? store.get(key)! : null;
+    },
+    key(index: number) {
+      return Array.from(store.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      store.delete(key);
+    },
+    setItem(key: string, value: string) {
+      store.set(key, String(value));
+    },
+  };
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: mockStorage,
+    configurable: true,
+    writable: true,
+  });
+}
+
+test('storage persists §12 fields + horizontal merges, recovers from primary corruption via backup, and preserves bestPopulation on reset', () => {
+  installMemoryStorage();
+  clearAutoSave();
+
+  const city = createInitialCityState('永続化シティ', { gameMode: 'challenge', seed: 777 });
+  city.funds = 90000;
+  applyToolOnTiles(city, 'road', [
+    { x: 14, z: 18 },
+    { x: 15, z: 18 },
+    { x: 16, z: 18 },
+  ], 0, true);
+  applyToolOnTiles(city, 'hospital', [{ x: 14, z: 17 }]);
   applyToolOnTiles(city, 'hospital', [{ x: 15, z: 17 }]);
-  applyToolOnTiles(city, 'bus_depot', [{ x: 15, z: 19 }]);
-  applyToolOnTiles(city, 'zone_residential', [{ x: 18, z: 17 }]);
-  applyToolOnTiles(city, 'terrain_raise', [{ x: 21, z: 21 }]);
-  applyToolOnTiles(city, 'expand_area', [{ x: 5, z: 18 }]);
+  mergeBuildingsAt(city, 14, 17, 15, 17);
+  applyToolOnTiles(city, 'subway_station', [{ x: 16, z: 17 }]);
+  city.bestPopulation = 1234;
+  saveBestPopulationRecord(1234);
 
-  upgradeFacilityAt(city, 13, 17);
-  upgradeFacilityAt(city, 16, 19);
+  const saved1 = saveAutoSave(city);
+  assert.ok(saved1 !== null);
+  // Save twice so backup holds a verified snapshot too
+  city.day = 5;
+  saveAutoSave(city);
 
-  setCityTaxRate(city, 'residential', 12);
-  toggleCityOrdinance(city, 'freeTransit');
-  takeCityLoan(city);
+  // Corrupt primary autosave key
+  globalThis.localStorage.setItem(AUTOSAVE_STORAGE_KEY, '{corrupted json');
+  assert.ok(globalThis.localStorage.getItem(AUTOSAVE_BACKUP_KEY));
 
-  for (let i = 0; i < 6; i++) stepSimulationDay(city);
+  const recovered = loadAutoSave();
+  assert.ok(recovered !== null);
+  assert.equal(recovered?.recoveredFromBackup, true);
+  assert.equal(recovered?.state.cityName, '永続化シティ');
+  assert.equal(recovered?.state.gameMode, 'challenge');
+  assert.equal(recovered?.state.grid[17][14].merged?.spanX, 2);
+  assert.equal(recovered?.state.grid[17][16].structure, 'subway_station');
 
-  const raw = serializeCityState(city, 1700000000000);
-  const restored = deserializeCityState(raw);
-  assert.ok(restored !== null);
-  assert.equal(restored.summary.cityName, 'ミライ市');
-  assert.equal(restored.summary.day, city.day);
-  assert.equal(restored.summary.funds, Math.round(city.funds));
-  assert.equal(restored.state.unlockedSectors[1][0], true);
-  assert.equal(restored.state.taxRates.residential, 12);
-  assert.equal(restored.state.ordinances.freeTransit, true);
-  assert.equal(restored.state.loanBalance, 10000);
-  assert.equal(restored.state.grid[17][16].elevatedRoad?.elevation, 1);
-  assert.equal(restored.state.grid[17][13].structure, 'solar_plant');
-  assert.equal(restored.state.grid[17][13].level, 2);
-  assert.equal(restored.state.grid[19][14].structure, 'sewage_plant');
-  assert.equal(restored.state.grid[19][16].structure, 'garbage_dump');
-  assert.equal(restored.state.grid[19][16].level, 2);
-  assert.equal(restored.state.grid[19][15].structure, 'bus_depot');
-  assert.equal(restored.state.grid[17][18].hasPower, true);
-  assert.equal(restored.state.grid[17][18].hasWater, true);
-  assert.ok(restored.state.grid[18][16].roadMask > 0);
-  assert.ok(restored.state.grid[21][21].terrainHeight > 0.5);
-});
-
-test('deserializeCityState safely returns null for corrupted or incompatible payloads', () => {
-  assert.equal(deserializeCityState('not-json'), null);
-  assert.equal(deserializeCityState(JSON.stringify({ v: 99, tiles: [] })), null);
-  assert.equal(deserializeCityState(JSON.stringify({ v: 1 })), null);
+  // Reset city preserves bestPopulation record
+  const preserved = resetCityPreservingBestPop(recovered!.state.bestPopulation);
+  assert.equal(preserved, 1234);
+  assert.equal(getBestPopulationRecord(), 1234);
+  assert.equal(loadAutoSave(), null);
 });
